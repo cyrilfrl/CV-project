@@ -48,17 +48,20 @@ class BackgroundSubtractor(ABC):
 #                                            Frame Differencing                                      #
 # ####################################################################################################
 
+
 class FrameDifferencing(BackgroundSubtractor):
     def __init__(
-        self, frame, step_size=30, threshold=15, alpha=0.05, ghost_past: int = 150
-        ):
+        self, frame, step_size=50, threshold=20, alpha=0.01, ghost_past: int = 150
+    ):
         super().__init__(frame)
         self.step_size = step_size
         self.threshold = threshold
         self.alpha = alpha
         self.ghost_past = ghost_past
+        self.kernel_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        self.kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
         self.buffer = deque([(frame, self._mask)], maxlen=ghost_past)
-        self.seen = frame.sum(axis=2) > 0 # if any of the rgb channels is non-zero
+        self.seen = frame.sum(axis=2) > 0  # if any of the rgb channels is non-zero
 
     def segment(self, frame, mask=None):
         diff_frame = (
@@ -68,16 +71,30 @@ class FrameDifferencing(BackgroundSubtractor):
         )
 
         # does not know wich one is the original (symetric)
-        diff = cv2.cvtColor(cv2.absdiff(frame, diff_frame), cv2.COLOR_BGR2GRAY) > self.threshold
+        diff = (
+            cv2.cvtColor(cv2.absdiff(frame, diff_frame), cv2.COLOR_BGR2GRAY)
+            > self.threshold
+        )
 
         # so compare also with background
-        diff_bg = cv2.cvtColor(cv2.absdiff(frame, self.B.astype(np.uint8)), cv2.COLOR_BGR2GRAY) > self.threshold
+        diff_bg = (
+            cv2.cvtColor(
+                cv2.absdiff(frame, self.B.astype(np.uint8)), cv2.COLOR_BGR2GRAY
+            )
+            > self.threshold
+        )
 
         mask_fg = (diff & diff_bg).astype(np.uint8) * 255
         if mask is not None:
-            mask_fg[mask == 0] = 0 # outside the warped frame: not foreground
-        mask_fg[self.seen == False] = 0     # no background yet: not foreground
+            mask_fg[mask == 0] = 0  # outside the warped frame: not foreground
+        mask_fg[self.seen == False] = 0  # no background yet: not foreground
         self._mask = mask_fg
+        self._mask = cv2.morphologyEx(
+            self._mask, cv2.MORPH_OPEN, self.kernel_open
+        )  # OPEN to remove noise
+        # self._mask = cv2.morphologyEx(
+        #     self._mask, cv2.MORPH_CLOSE, self.kernel_close
+        # )  # CLOSE to fill holes
         return mask_fg
 
     def update(self, frame, mask=None):
@@ -94,13 +111,15 @@ class FrameDifferencing(BackgroundSubtractor):
         self.seen[new] = True
 
         # running average only on valid background pixels already seen before
-        keep = valid & (new == False) & (self._mask == 0)
-        self.B[keep] = self.alpha * frame[keep] + (1 - self.alpha) * self.B[keep]
+        dilated = cv2.dilate(self._mask, self.kernel_close)
+        keep = valid & (new == False) & (dilated == 0)
+        cv2.accumulateWeighted(frame, self.B, self.alpha, mask=keep)
 
     def ghosts(self, ghost_number: int = 15) -> np.ndarray:
         ghost_img = self.B.copy().astype(np.float32)
 
         index = np.linspace(-self.ghost_past, -1, ghost_number, dtype=int)
+        index = np.maximum(index, -len(self.buffer))
         opacity = np.linspace(1.0 / ghost_number, 1.0, ghost_number)
 
         for i, idx in enumerate(index):
@@ -119,14 +138,23 @@ class FrameDifferencing(BackgroundSubtractor):
 
 
 class ViBe(BackgroundSubtractor):
-    def __init__(self, frame, N=20, R=20, min_count=2, time_sampling_prob=0.15, ghost_past=150):
+    def __init__(
+        self, frame, N=20, R=20, min_count=2, time_sampling_prob=0.15, ghost_past=150
+    ):
         super().__init__(frame)
         self.models = None
         self.h, self.w, _ = frame.shape
-        self.N, self.R =  N, R  # N: number of samples per pixel, R: radius for matching [RGB distance]
-        self.min_count = min_count # minimum number of matches to consider a pixel as background
-        self.time_sampling_prob = time_sampling_prob # probability of updating the model at each time step
-        self.shape_buffer = (self.h, self.w, self.N, 3)    # include padding in the size
+        self.N, self.R = (
+            N,
+            R,
+        )  # N: number of samples per pixel, R: radius for matching [RGB distance]
+        self.min_count = (
+            min_count  # minimum number of matches to consider a pixel as background
+        )
+        self.time_sampling_prob = (
+            time_sampling_prob  # probability of updating the model at each time step
+        )
+        self.shape_buffer = (self.h, self.w, self.N, 3)  # include padding in the size
         self.samples = self._initialize(frame)  # (h, w, N, 3)
         self.rows, self.cols = np.mgrid[
             : self.h, : self.w
@@ -152,7 +180,9 @@ class ViBe(BackgroundSubtractor):
         selected = (self._mask == 0) & (
             np.random.rand(self.h, self.w) < self.time_sampling_prob
         )  # (h, w) bool
-        values = frame[ selected ]  # (nb_selected, 3), E[nb_selected] = time_sampling_prob*(h*w)
+        values = frame[
+            selected
+        ]  # (nb_selected, 3), E[nb_selected] = time_sampling_prob*(h*w)
         nb_selected = values.shape[0]
 
         ys = self.rows[selected]  # (nb_selected,)
@@ -194,29 +224,28 @@ class ViBe(BackgroundSubtractor):
 #                                            Mixture of Gaussian                                     #
 # ####################################################################################################
 
+
 class MixtureOfGaussian(BackgroundSubtractor):
-    def __init__(
-        self, frame, ghost_past: int = 150
-    ):
+    def __init__(self, frame, ghost_past: int = 150):
         super().__init__(frame)
-        self.backsub = cv2.createBackgroundSubtractorMOG2(history=200)
+        # self.backsub = cv2.createBackgroundSubtractorMOG2(history=200)
+        self.backsub = cv2.bgsegm.createBackgroundSubtractorLSBP()
         self.ghost_past = ghost_past
         self.kernel_open = cv2.getStructuringElement(cv2.MORPH_OPEN, (5, 5))
-        self.kernel_close= cv2.getStructuringElement(cv2.MORPH_CLOSE, (30, 30))
+        self.kernel_close = cv2.getStructuringElement(cv2.MORPH_CLOSE, (30, 30))
         self.buffer = deque([(frame, self._mask)], maxlen=ghost_past)
 
     def segment(self, frame):
         self._mask = self.backsub.apply(frame)
-        _, self._mask = cv2.threshold(self._mask, 127, 255, cv2.THRESH_BINARY)      # set shadows to background
-        self._mask = cv2.morphologyEx(self._mask, cv2.MORPH_OPEN, self.kernel_open)      # OPEN to remove noise
-        self._mask = cv2.morphologyEx(self._mask, cv2.MORPH_CLOSE, self.kernel_close)     # CLOSE to fill holes
+        # _, self._mask = cv2.threshold(self._mask, 127, 255, cv2.THRESH_BINARY)      # set shadows to background
+        # self._mask = cv2.morphologyEx(self._mask, cv2.MORPH_OPEN, self.kernel_open)      # OPEN to remove noise
+        # self._mask = cv2.morphologyEx(self._mask, cv2.MORPH_CLOSE, self.kernel_close)     # CLOSE to fill holes
         self.buffer.append((frame, self._mask))
         return self._mask
 
     def update(self, frame: np.ndarray) -> None:
         self.B = self.backsub.getBackgroundImage()
-        self.B = cv2.morphologyEx(self.B, cv2.MORPH_OPEN, self.kernel_open)
-
+        # self.B = cv2.morphologyEx(self.B, cv2.MORPH_OPEN, self.kernel_open)
 
     def ghosts(self, ghost_number: int = 15) -> np.ndarray:
         ghost_img = self.B.copy().astype(np.float32)
