@@ -51,14 +51,14 @@ class BackgroundSubtractor(ABC):
 
 class FrameDifferencing(BackgroundSubtractor):
     def __init__(
-        self, frame, step_size=50, threshold=20, alpha=0.01, ghost_past: int = 150
+        self, frame, step_size=100, threshold=5, alpha=0.01, ghost_past: int = 150
     ):
         super().__init__(frame)
         self.step_size = step_size
         self.threshold = threshold
         self.alpha = alpha
         self.ghost_past = ghost_past
-        self.kernel_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        self.kernel_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
         self.kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
         self.buffer = deque([(frame, self._mask)], maxlen=ghost_past)
         self.seen = frame.sum(axis=2) > 0  # if any of the rgb channels is non-zero
@@ -92,9 +92,9 @@ class FrameDifferencing(BackgroundSubtractor):
         self._mask = cv2.morphologyEx(
             self._mask, cv2.MORPH_OPEN, self.kernel_open
         )  # OPEN to remove noise
-        # self._mask = cv2.morphologyEx(
-        #     self._mask, cv2.MORPH_CLOSE, self.kernel_close
-        # )  # CLOSE to fill holes
+        self._mask = cv2.morphologyEx(
+            self._mask, cv2.MORPH_CLOSE, self.kernel_close
+        )  # CLOSE to fill holes
         return mask_fg
 
     def update(self, frame, mask=None):

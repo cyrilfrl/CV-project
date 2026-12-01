@@ -21,7 +21,9 @@ def main():
     # parse command line arguments
     parser = argparse.ArgumentParser()
     parser.add_argument("--video", type=str, default=DEFAULT_VIDEO_NAME)
-    parser.add_argument("--max-frames", type=int, default=0, help="0 reads the whole video")
+    parser.add_argument(
+        "--max-frames", type=int, default=0, help="0 reads the whole video"
+    )
     parser.add_argument("--step-frames", type=int, default=10)
     parser.add_argument("--segmentation", type=str, default=DEFAULT_SEGMENTATION_METHOD)
     parser.add_argument("--size", type=int, nargs=2, default=DEFAULT_SIZE)
@@ -46,5 +48,7 @@ def main():
         phase1(frames, args.segmentation, args.headless, args.output)
     if args.phase == 2:
         phase2(frames, args.output)
-    if args.phase == 3: 
-        phase3(frames, args.segmentation, args.headless, args.ghostify, args.tracking_scale)
+    if args.phase == 3:
+        phase3(
+            frames, args.segmentation, args.headless, args.ghostify, args.tracking_scale
+        )
