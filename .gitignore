@@ -1,1 +1,5 @@
-# /data/
+/output/
+/website/
+/data/
+/outputs/
+.pyc

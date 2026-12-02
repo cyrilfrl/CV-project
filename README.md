@@ -52,6 +52,7 @@ uv run main --max-frames 2000 --step-frames 1 --segmentation DIFF
 uv run main --max-frames 2000 --step-frames 1 --segmentation VIBE
 uv run main --max-frames 2000 --step-frames 1 --segmentation VIBE --size 480 270
 
+<<<<<<< HEAD
 
 
 # TODO
@@ -59,3 +60,45 @@ uv run main --max-frames 2000 --step-frames 1 --segmentation VIBE --size 480 270
 - segmentation include objects around people (bag, ...)
 - apply smoothing only where 0 from outside border to inside
 - temporal diff. for movements detection
+=======
+![alt text](/fig/image.png)
+
+# TODO
+- website choose hide or display people (panorama, static no people, panorama no people)
+- video stabilization
+- train/fit
+
+uv run main --video group_2_phase3_pan_dynamic_indoor.mp4 --max-frames 2000 --step-frames 5 --size 760 340 --phase 3
+
+uv run main --video group_2_phase2_pan_outdoor.mp4 --max-frames 2000 --step-frames 5 --size 760 340 --phase 3
+
+# outside montefiore no one moving background easy
+uv run main --video group_1_phase3_pan_dynamic_outdoor.mp4 --max-frames 2000 --step-frames 5 --size 760 340 --phase 3
+
+# outside montefiore no one moving background easy high resolution
+uv run main --video group_1_phase3_pan_dynamic_outdoor.mp4 --max-frames 2000 --step-frames 5 --size 760 340 --phase 3 --ultra
+
+uv run main --video group_5_phase3_pan_dynamic_indoor.mp4 --max-frames 2000 --step-frames 5 --size 760 340 --phase 3 --ghostify
+
+# b4 diapo bertho
+C:\Users\Cyril\Desktop\M1Q1\CV\project>uv run main --video group_1_phase3_pan_dynamic_outdoor.mp4 --max-frames 2000 --step-frames 5 --size 760 340 --phase 3
+
+
+# Use
+## phase 1
+
+## phase 2
+1. uv run main --step-frames 5 --size 1480 660 --phase 2 --video group_1_phase2_pan_outdoor.mp4
+
+## phase 3
+1. uv run main --step-frames 5 --size 960 540 --phase 3 --video group_1_phase3_pan_dynamic_outdoor.mp4
+2. uv run main --step-frames 15 --size 1920 1080 --phase 3 --video group_2_phase2_pan_outdoor.mp4
+3. uv run main --step-frames 15 --size 1920 1080 --phase 3 --video group_1_phase3_pan_dynamic_indoor.mp4
+
+
+
+
+
+
+1. uv run main --step-frames 5 --size 760 340 --phase 3 --robust
+>>>>>>> branch-zobumid
