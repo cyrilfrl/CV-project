@@ -49,6 +49,4 @@ def main():
     if args.phase == 2:
         phase2(frames, args.output)
     if args.phase == 3:
-        phase3(
-            frames, args.segmentation, args.headless, args.ghostify, args.tracking_scale
-        )
+        phase3(frames, args.segmentation)
