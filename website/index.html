@@ -33,8 +33,9 @@
   select { min-width: 0; padding: 0 10px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); font-weight: 400; }
   button:disabled, select:disabled { opacity: .5; cursor: not-allowed; }
   button:focus-visible, select:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; height: 36px; padding: 3px; border-radius: 8px; background: var(--muted); }
-  .tabs button { min-width: 0; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: var(--muted-foreground); font: inherit; font-weight: 500; cursor: pointer; transition: color .15s; }
+  .field.wide { grid-column: 1 / -1; }
+  .tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; min-height: 36px; padding: 3px; border-radius: 8px; background: var(--muted); }
+  .tabs button { min-width: 0; min-height: 30px; padding: 2px 8px; line-height: 1.25; border: 0; border-radius: 5px; background: transparent; color: var(--muted-foreground); font: inherit; font-weight: 500; cursor: pointer; transition: color .15s; }
   .tabs button:hover:not(:disabled) { color: var(--foreground); }
   .hint { color: var(--muted-foreground); font-size: 12px; line-height: 16px; }
   .btn.icon-btn { flex: none; width: 28px; height: 28px; padding: 0; }
@@ -64,18 +65,19 @@
   </header>
 
   <section class="card controls">
+    <div class="field wide">
+      <span class="label">Mode</span>
+      <div class="tabs" id="mode">
+        <button data-value="static" aria-pressed="true">Static</button>
+        <button data-value="personless" aria-pressed="false">Personless diaporama</button>
+        <button data-value="diaporama" aria-pressed="false">Diaporama</button>
+      </div>
+      <span id="modeHint" class="hint"></span>
+    </div>
     <div class="field">
       <span class="label">Video input</span>
       <button id="allow" class="btn primary" disabled>Allow camera</button>
       <select id="devices" aria-label="Video input" hidden></select>
-    </div>
-    <div class="field">
-      <span class="label">Mode</span>
-      <div class="tabs" id="mode">
-        <button data-value="static" aria-pressed="true">Static</button>
-        <button data-value="diaporama" aria-pressed="false">Diaporama</button>
-      </div>
-      <span id="modeHint" class="hint"></span>
     </div>
     <div class="field">
       <span class="label">Moving objects</span>
@@ -98,7 +100,7 @@
     </figure>
     <figure class="card">
       <figcaption>
-        <span id="outputLabel">Panorama</span>
+        <span id="outputLabel">Background</span>
         <button id="save" class="btn icon-btn" type="button" title="Save picture" aria-label="Save picture" disabled>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
         </button>
@@ -124,6 +126,11 @@ const $ = (id) => document.getElementById(id);
 const CAPTURE_WIDTH = 360;
 const CAPTURE_INTERVAL_MS = 200;
 
+const MODES = {
+  static: { output: 'Background', hint: 'Phase 1 · fixed camera, people removed', ghosts: true },
+  personless: { output: 'Panorama', hint: 'Phase 2 · panning over a scene without people, Fourier tracking', ghosts: false },
+  diaporama: { output: 'Clean panorama', hint: 'Phase 3 · panning, people removed, SIFT/RANSAC tracking', ghosts: true },
+};
 const state = { mode: 'static', ghosts: false, ready: false, capturing: false, busy: false, count: 0, max: 300, size: null, stream: null, lastSent: 0, hasImage: false };
 const grab = document.createElement('canvas');
 const grabContext = grab.getContext('2d', { willReadFrequently: true });
@@ -140,12 +147,12 @@ function refreshControls() {
   $('bufferLabel').textContent = `${state.count} / ${state.max} images`;
   $('bufferBar').max = state.max;
   $('bufferBar').value = state.count;
-  // Static is phase 2 (static scene, no ghosts), Diaporama is phase 3
-  const diaporama = state.mode === 'diaporama';
-  $('outputLabel').textContent = diaporama ? `Clean panorama${state.ghosts ? ' with ghosts' : ''}` : 'Panorama';
-  $('modeHint').textContent = diaporama ? 'Phase 3 · people removed, SIFT/RANSAC tracking' : 'Phase 2 · static scene, Fourier tracking';
-  $('ghosts').querySelectorAll('button').forEach((b) => { b.disabled = !diaporama; });
-  $('ghostsHint').textContent = diaporama ? '' : 'Diaporama only';
+  // Static is phase 1, Personless diaporama phase 2 (nobody to remove: no ghosts), Diaporama phase 3
+  const mode = MODES[state.mode];
+  $('outputLabel').textContent = `${mode.output}${mode.ghosts && state.ghosts ? ' with ghosts' : ''}`;
+  $('modeHint').textContent = mode.hint;
+  $('ghosts').querySelectorAll('button').forEach((b) => { b.disabled = !mode.ghosts; });
+  $('ghostsHint').textContent = mode.ghosts ? '' : 'Static and Diaporama only';
   $('save').disabled = !state.hasImage;
 }
 
@@ -169,7 +176,7 @@ function savePicture() {
     const d = new Date();
     const p = (n) => String(n).padStart(2, '0');
     const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
-    const kind = state.mode === 'diaporama' ? (state.ghosts ? 'diaporama_ghosts' : 'diaporama') : 'static';
+    const kind = `${state.mode}${MODES[state.mode].ghosts && state.ghosts ? '_ghosts' : ''}`;
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
     link.download = `${kind}_${stamp}.png`;

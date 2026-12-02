@@ -78,14 +78,116 @@ def crop_pano(img):
 
 
 # ---------------------------------------------------------------------------
-# Static: phase 2, panorama of a static scene, Fourier tracking
+# Segmentation, used by phase 1 and phase 3
+# ---------------------------------------------------------------------------
+class FrameDifferencing:
+    """FrameDifferencing from src/segmentation/segmentation.py, with the valid-area
+    mask that phase 3 uses on the panorama canvas."""
+
+    def __init__(self, frame, step_size=100, threshold=5, alpha=0.01, ghost_past=150):
+        self.B = frame.astype(np.float32)
+        self._mask = np.zeros(frame.shape[:2], dtype=np.uint8)
+        self.step_size = step_size
+        self.threshold = threshold
+        self.alpha = alpha
+        self.ghost_past = ghost_past
+        self.kernel_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+        self.kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
+        self.buffer = deque([(frame, self._mask)], maxlen=ghost_past)
+        self.seen = frame.sum(axis=2) > 0  # if any of the rgb channels is non-zero
+
+    def _background(self):
+        return self.B.astype(np.uint8)
+
+    def segment(self, frame, mask=None, roi=(slice(None), slice(None))):
+        """roi: part of the canvas covered by the frame, with a margin wider than the
+        morphology kernels. Nothing changes outside of it, so the result is the same
+        as on the whole canvas, but much faster in the browser."""
+        diff_frame = (
+            self.buffer[0][0]
+            if len(self.buffer) < self.step_size
+            else self.buffer[-self.step_size][0]
+        )
+        frame_roi = frame[roi]
+        # does not know which one is the original (symmetric)
+        diff = cv2.cvtColor(cv2.absdiff(frame_roi, diff_frame[roi]), cv2.COLOR_BGR2GRAY) > self.threshold
+        # so compare also with background
+        diff_bg = (
+            cv2.cvtColor(cv2.absdiff(frame_roi, self.B[roi].astype(np.uint8)), cv2.COLOR_BGR2GRAY)
+            > self.threshold
+        )
+
+        mask_fg = (diff & diff_bg).astype(np.uint8) * 255
+        if mask is not None:
+            mask_fg[mask[roi] == 0] = 0  # outside the warped frame: not foreground
+        mask_fg[~self.seen[roi]] = 0  # no background yet: not foreground
+        mask_fg = cv2.morphologyEx(mask_fg, cv2.MORPH_OPEN, self.kernel_open)  # remove noise
+        mask_fg = cv2.morphologyEx(mask_fg, cv2.MORPH_CLOSE, self.kernel_close)  # fill holes
+        self._mask = np.zeros(frame.shape[:2], dtype=np.uint8)
+        self._mask[roi] = mask_fg
+        return self._mask
+
+    def update(self, frame, mask=None, roi=(slice(None), slice(None))):
+        self.buffer.append((frame, self._mask))
+        frame_roi, seen = frame[roi], self.seen[roi]  # views: writing them writes the canvas
+        valid = np.ones(frame_roi.shape[:2], dtype=bool) if mask is None else mask[roi] > 0
+
+        # first time seen
+        new = valid & ~seen
+        self.B[roi][new] = frame_roi[new]
+        seen[new] = True
+
+        # running average only on valid background pixels already seen before
+        dilated = cv2.dilate(self._mask[roi], self.kernel_close)
+        keep = valid & ~new & (dilated == 0)
+        self.B[roi] = cv2.accumulateWeighted(frame_roi, self.B[roi], self.alpha, mask=keep.astype(np.uint8))
+
+    def ghosts(self, ghost_number=GHOST_NUMBER):
+        ghost_img = self.B.copy()
+        index = np.linspace(-self.ghost_past, -1, ghost_number, dtype=int)
+        index = np.maximum(index, -len(self.buffer))
+        opacity = np.linspace(1.0 / ghost_number, 1.0, ghost_number)
+        for i, idx in enumerate(index):
+            f, m = self.buffer[idx]
+            fg_mask = m > 0
+            ghost_img[fg_mask] = opacity[i] * f[fg_mask] + (1 - opacity[i]) * ghost_img[fg_mask]
+        return ghost_img.astype(np.uint8)
+
+
+# ---------------------------------------------------------------------------
+# Static: phase 1, fixed camera, background and ghosts
+# ---------------------------------------------------------------------------
+class StaticEngine:
+    """phase1 from src/phases.py: frame differencing on the whole frame."""
+
+    def __init__(self, frame):
+        # Changed from phase 1 for the phone (about 5 images per second instead of 30):
+        # threshold 15 instead of 5: 5 is too low for small noisy phone images (as in phase 3)
+        # alpha 0.06 instead of 0.01 and step_size 17 instead of 100: same durations
+        # (about 3 s) at 5 images per second, otherwise the background stays blurred
+        # ghost_past 150 kept: the ghosts spread over 30 s instead of 5 s
+        self.segmenter = FrameDifferencing(frame, threshold=15, alpha=0.06, step_size=17, ghost_past=150)
+
+    def process(self, frame):
+        self.segmenter.segment(frame)
+        self.segmenter.update(frame)
+        return True
+
+    def image(self, ghosts):
+        return self.segmenter.ghosts() if ghosts else self.segmenter._background()
+
+
+# ---------------------------------------------------------------------------
+# Personless diaporama: phase 2, panorama of a static scene, Fourier tracking
 # ---------------------------------------------------------------------------
 class FourierTracker:
     """track() from src/tracking/tracking.py, fed one frame at a time.
 
     Phase correlation measures each frame against the last key frame, not the
-    previous frame, so errors do not sum up. When the key is too far, the
-    frame is measured against the previous one instead (see the top note)."""
+    previous frame, so errors do not sum up. The phone captures about 5 images
+    per second instead of 30, so the camera moves more between two images: keys
+    are closer (spacing 0.15 instead of 0.3), and when the key is too far the
+    frame is measured against the previous one instead."""
 
     def __init__(self, w_img, scale=2, min_resp=0.1, spacing=0.15):
         self.w_img = w_img
@@ -129,7 +231,7 @@ class FourierTracker:
         return pos
 
 
-class StaticEngine:
+class PanoramaEngine:
     """phase2 from src/phases.py: Fourier tracking, consolidation against the canvas,
     DIS local alignment, low frequencies averaged and details from the most centred frame."""
 
@@ -292,80 +394,6 @@ class SiftTracker:
         return ransac_shift(np.float32(a), np.float32(b), threshold)
 
 
-class PanoramaDifferencing:
-    """FrameDifferencing from src/segmentation/segmentation.py, the version with a
-    valid-area mask that phase 3 runs on the whole panorama canvas."""
-
-    def __init__(self, frame, step_size=100, threshold=5, alpha=0.01, ghost_past=150):
-        self.B = frame.astype(np.float32)
-        self._mask = np.zeros(frame.shape[:2], dtype=np.uint8)
-        self.step_size = step_size
-        self.threshold = threshold
-        self.alpha = alpha
-        self.ghost_past = ghost_past
-        self.kernel_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
-        self.kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
-        self.buffer = deque([(frame, self._mask)], maxlen=ghost_past)
-        self.seen = frame.sum(axis=2) > 0  # if any of the rgb channels is non-zero
-
-    def _background(self):
-        return self.B.astype(np.uint8)
-
-    def segment(self, frame, mask=None, roi=(slice(None), slice(None))):
-        """roi: part of the canvas covered by the frame, with a margin wider than the
-        morphology kernels. Nothing changes outside of it, so the result is the same
-        as on the whole canvas, but much faster in the browser."""
-        diff_frame = (
-            self.buffer[0][0]
-            if len(self.buffer) < self.step_size
-            else self.buffer[-self.step_size][0]
-        )
-        frame_roi = frame[roi]
-        # does not know which one is the original (symmetric)
-        diff = cv2.cvtColor(cv2.absdiff(frame_roi, diff_frame[roi]), cv2.COLOR_BGR2GRAY) > self.threshold
-        # so compare also with background
-        diff_bg = (
-            cv2.cvtColor(cv2.absdiff(frame_roi, self.B[roi].astype(np.uint8)), cv2.COLOR_BGR2GRAY)
-            > self.threshold
-        )
-
-        mask_fg = (diff & diff_bg).astype(np.uint8) * 255
-        if mask is not None:
-            mask_fg[mask[roi] == 0] = 0  # outside the warped frame: not foreground
-        mask_fg[~self.seen[roi]] = 0  # no background yet: not foreground
-        mask_fg = cv2.morphologyEx(mask_fg, cv2.MORPH_OPEN, self.kernel_open)  # remove noise
-        mask_fg = cv2.morphologyEx(mask_fg, cv2.MORPH_CLOSE, self.kernel_close)  # fill holes
-        self._mask = np.zeros(frame.shape[:2], dtype=np.uint8)
-        self._mask[roi] = mask_fg
-        return self._mask
-
-    def update(self, frame, mask=None, roi=(slice(None), slice(None))):
-        self.buffer.append((frame, self._mask))
-        frame_roi, seen = frame[roi], self.seen[roi]  # views: writing them writes the canvas
-        valid = np.ones(frame_roi.shape[:2], dtype=bool) if mask is None else mask[roi] > 0
-
-        # first time seen
-        new = valid & ~seen
-        self.B[roi][new] = frame_roi[new]
-        seen[new] = True
-
-        # running average only on valid background pixels already seen before
-        dilated = cv2.dilate(self._mask[roi], self.kernel_close)
-        keep = valid & ~new & (dilated == 0)
-        self.B[roi] = cv2.accumulateWeighted(frame_roi, self.B[roi], self.alpha, mask=keep.astype(np.uint8))
-
-    def ghosts(self, ghost_number=GHOST_NUMBER):
-        ghost_img = self.B.copy()
-        index = np.linspace(-self.ghost_past, -1, ghost_number, dtype=int)
-        index = np.maximum(index, -len(self.buffer))
-        opacity = np.linspace(1.0 / ghost_number, 1.0, ghost_number)
-        for i, idx in enumerate(index):
-            f, m = self.buffer[idx]
-            fg_mask = m > 0
-            ghost_img[fg_mask] = opacity[i] * f[fg_mask] + (1 - opacity[i]) * ghost_img[fg_mask]
-        return ghost_img.astype(np.uint8)
-
-
 class DiaporamaEngine:
     """phase3 from src/phases.py: SIFT/RANSAC shifts chained frame after frame,
     background and ghosts segmented on the whole panorama."""
@@ -385,8 +413,9 @@ class DiaporamaEngine:
 
         # frame 0 restricted to its valid (eroded) area: rim and outside = no data
         first, _ = self._to_canvas(self.warp(frame), self.pos)
-        # 40 full-canvas frames in memory, threshold: see the top note
-        self.segmenter = PanoramaDifferencing(first, ghost_past=40, alpha=0.1, threshold=15)
+        # 40 full-canvas frames in memory. threshold: phase 3 uses 5, too low for
+        # small noisy phone images (people stay in the background, sky patches become ghosts)
+        self.segmenter = FrameDifferencing(first, ghost_past=40, alpha=0.1, threshold=15)
 
     def _to_canvas(self, img, pos):
         """Shift a cylinder frame onto the whole canvas, black outside its valid area."""
@@ -435,7 +464,7 @@ class DiaporamaEngine:
 # ---------------------------------------------------------------------------
 # Interface called from worker.js
 # ---------------------------------------------------------------------------
-ENGINES = {"static": StaticEngine, "diaporama": DiaporamaEngine}
+ENGINES = {"static": StaticEngine, "personless": PanoramaEngine, "diaporama": DiaporamaEngine}
 engine = None
 mode = "static"
 ghosts = False
