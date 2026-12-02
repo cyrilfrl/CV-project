@@ -128,7 +128,7 @@ const CAPTURE_INTERVAL_MS = 200;
 
 const MODES = {
   static: { output: 'Background', hint: 'Phase 1 · fixed camera, people removed', ghosts: true },
-  personless: { output: 'Panorama', hint: 'Phase 2 · panning over a scene without people, Fourier tracking', ghosts: false },
+  personless: { output: 'Panorama', hint: 'Phase 2 · panning over a scene without people, SIFT/RANSAC tracking', ghosts: false },
   diaporama: { output: 'Clean panorama', hint: 'Phase 3 · panning, people removed, SIFT/RANSAC tracking', ghosts: true },
 };
 const state = { mode: 'static', ghosts: false, ready: false, capturing: false, busy: false, count: 0, max: 300, size: null, stream: null, lastSent: 0, hasImage: false };

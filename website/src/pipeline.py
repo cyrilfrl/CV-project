@@ -12,26 +12,6 @@ buffer = [] # buffer for images
 # ---------------------------------------------------------------------------
 # src/utils.py, src/tracking/tracking.py and src/stitching/stitching.py
 # ---------------------------------------------------------------------------
-def resize_gray_u8(im, scale):
-    return cv2.resize(
-        cv2.cvtColor(im, cv2.COLOR_BGR2GRAY),
-        None,
-        fx=1 / scale,
-        fy=1 / scale,
-        interpolation=cv2.INTER_AREA,  # low pass filter
-    ).astype(np.uint8)
-
-
-def resize_gray_f32(im, scale):
-    return cv2.resize(
-        cv2.cvtColor(im, cv2.COLOR_BGR2GRAY),
-        None,
-        fx=1 / scale,
-        fy=1 / scale,
-        interpolation=cv2.INTER_AREA,  # low pass filter
-    ).astype(np.float32)
-
-
 def cylinder_setup(h_img, w_img):
     """Warp function, valid-pixel mask and eroded mask (0/255) of a cylindrically
     projected frame. On the cylinder, turning the phone becomes a plain shift."""
@@ -50,17 +30,6 @@ def cylinder_setup(h_img, w_img):
     # margins to avoid too much deformation at the borders
     inner = cv2.erode(frame_mask, np.ones((15, 15), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0)
     return warp, frame_mask, inner
-
-
-def window(pos, ox, oy, w_img, h_img, W, H):
-    """Canvas position given the position relative to the initial frame, the slice
-    taken by this frame on the canvas, the fractional sub pixel part,
-    None if the frame is outside of the canvas."""
-    px, py = ox + pos[0], oy + pos[1]
-    ix, iy = int(np.floor(px)), int(np.floor(py))
-    if ix < 0 or iy < 0 or ix + w_img > W or iy + h_img > H:
-        return None
-    return ix, iy, (slice(iy, iy + h_img), slice(ix, ix + w_img)), (px - ix, py - iy)
 
 
 def get_diapo_dims(w_img, h_img):
@@ -178,176 +147,6 @@ class StaticEngine:
 
 
 # ---------------------------------------------------------------------------
-# Personless diaporama: phase 2, panorama of a static scene, Fourier tracking
-# ---------------------------------------------------------------------------
-class FourierTracker:
-    """track() from src/tracking/tracking.py, fed one frame at a time.
-
-    Phase correlation measures each frame against the last key frame, not the
-    previous frame, so errors do not sum up. The phone captures about 5 images
-    per second instead of 30, so the camera moves more between two images: keys
-    are closer (spacing 0.15 instead of 0.3), and when the key is too far the
-    frame is measured against the previous one instead."""
-
-    def __init__(self, w_img, scale=2, min_resp=0.1, spacing=0.15):
-        self.w_img = w_img
-        self.scale = scale
-        self.min_resp = min_resp
-        self.spacing = spacing
-        self.key_gray = self.prev_gray = None
-        self.key_pos = self.prev_pos = np.zeros(2)
-        self.hann = None
-
-    def _measure(self, ref_gray, ref_pos, gray):
-        # returns sub pixel information, i.e., floating translation
-        (sx, sy), resp = cv2.phaseCorrelate(ref_gray, gray, self.hann)
-        if resp < self.min_resp:
-            return None
-        return ref_pos - np.array([sx, sy]) * self.scale
-
-    def track(self, img):
-        """Position of img (already on the cylinder) relative to frame 0, None if unreliable."""
-        gray = resize_gray_f32(img, self.scale)
-        if self.key_gray is None:
-            # the hann function is 1 at the center and 0 at the boundaries
-            # needed for the Fourier transform to remove edge effects
-            self.hann = cv2.createHanningWindow(gray.shape[::-1], cv2.CV_32F)
-            self.key_gray = self.prev_gray = gray
-            return self.key_pos
-
-        pos = self._measure(self.key_gray, self.key_pos, gray)
-        if pos is None and self.prev_gray is not self.key_gray:
-            # too far from the key: measure against the last tracked frame
-            pos = self._measure(self.prev_gray, self.prev_pos, gray)
-            if pos is not None:
-                self.key_gray, self.key_pos = gray, pos
-        if pos is None:
-            return None  # unreliable: the next frame retries
-
-        # new key frame when less than 85% overlapping (spacing = 0.15)
-        if np.linalg.norm(pos - self.key_pos) >= self.spacing * self.w_img:
-            self.key_gray, self.key_pos = gray, pos
-        self.prev_gray, self.prev_pos = gray, pos
-        return pos
-
-
-class PanoramaEngine:
-    """phase2 from src/phases.py: Fourier tracking, consolidation against the canvas,
-    DIS local alignment, low frequencies averaged and details from the most centred frame."""
-
-    def __init__(self, frame, scale=2, min_resp=0.1, DIS=True):
-        """scale: scale reduction for phaseCorrelate and DIS, min_resp: minimum
-        response for phaseCorrelate, DIS: activate DIS or not"""
-        self.h, self.w = frame.shape[:2]
-        h_img, w_img = self.h, self.w
-        self.scale, self.min_resp, self.DIS = scale, min_resp, DIS
-        self.warp, _, inner = cylinder_setup(h_img, w_img)
-        self.tracker = FourierTracker(w_img, scale, min_resp)
-
-        # canvas geometry: (size of canvas) (position of image 0)
-        (self.H, self.W), (self.ox, self.oy) = (3 * h_img, 9 * w_img), (4 * w_img, h_img)
-
-        # weight: 1 at the frame centre, 0 at the corner and outside the valid area
-        # information at the center of the frame is more reliable
-        yy, xx = np.mgrid[0:h_img, 0:w_img].astype(np.float32)
-        d2 = (xx - w_img / 2) ** 2 + (yy - h_img / 2) ** 2  # parabola
-        self.wgt = ((d2.max() - d2) / d2.max()).astype(np.float32)  # 0 at corners
-        self.wgt[inner == 0] = 0  # 0 if outside of mask
-
-        # float32 for the accumulators to absorb the sum and uint8 for the display
-        H, W = self.H, self.W
-        self.acc = np.zeros((H, W, 3), np.float32)  # sum of weights * low frequencies
-        self.wsum = np.zeros((H, W), np.float32)  # sum of weights
-        self.out = np.zeros((H, W, 3), np.uint8)  # acc / wsum + details
-        self.hi = np.zeros((H, W, 3), np.float32)  # detail layer, taken from the best frame only
-        self.best = np.zeros((H, W), np.float32)  # best weight seen so far per canvas pixel
-        self.sigma = 6  # split between "low" and "detail" (pixels)
-        self.x0, self.y0, self.x1, self.y1 = W, H, 0, 0  # covered area
-
-        # Dense Inverse Search: a displacement for each pixel, for the noise and
-        # distortions a single shift cannot fix
-        self.dis = cv2.DISOpticalFlow.create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
-        # coordinate grid for the remapping transformation
-        self.gx, self.gy = np.meshgrid(np.arange(w_img, dtype=np.float32), np.arange(h_img, dtype=np.float32))
-
-    def _window(self, pos):
-        return window(pos, self.ox, self.oy, self.w, self.h, self.W, self.H)
-
-    def _local_align(self, img, ref, cov, smooth=2, max_px=6):
-        """Warp img so that it matches ref (canvas patch), only where ref is covered."""
-        # flow: where to look in img to find what is at position (x, y) in ref
-        flow = self.dis.calc(resize_gray_u8(ref, self.scale), resize_gray_u8(img, self.scale), None)
-        flow = cv2.resize(flow, (self.w, self.h)) * self.scale  # scale back
-        # smooth: only slow variations, flow contains a lot of noise
-        flow = cv2.GaussianBlur(flow, (0, 0), smooth)
-        flow = np.clip(flow, -max_px, max_px)  # discard too big displacements, outliers
-        flow *= cv2.GaussianBlur(cov.astype(np.float32), (0, 0), 10)[..., None]  # 0 where the canvas is empty
-        return cv2.remap(img, self.gx + flow[..., 0], self.gy + flow[..., 1], cv2.INTER_LINEAR)
-
-    def process(self, frame):
-        img = self.warp(frame)
-        pos = self.tracker.track(img)
-        if pos is None:
-            return False  # unreliable shift, skipped
-        win = self._window(pos)
-        if win is None:
-            return False  # outside of the canvas
-        ix, iy, sl, (fx, fy) = win
-
-        # consolidation: measure this frame against the canvas itself
-        cov = self.wsum[sl] > 0.05  # not consider pixels with low weights (border)
-        if cov.mean() > 0.4:  # enough covering between canvas and frame
-            # sub pixel part first, the canvas patch starts at an integer position.
-            # On a copy: phases.py reuses img here, which shifts it twice.
-            M = np.float32([[1, 0, fx], [0, 1, fy]])
-            shifted = cv2.warpAffine(img, M, (self.w, self.h), flags=cv2.INTER_LINEAR)
-            g_canvas = resize_gray_f32(self.out[sl], self.scale)
-            g_img = resize_gray_f32(shifted * cov[..., None], self.scale)  # 0 where the canvas does not exist
-            (sx, sy), resp = cv2.phaseCorrelate(g_canvas, g_img, self.tracker.hann)
-            dx, dy = -sx * self.scale, -sy * self.scale  # same sign convention as the tracker
-            # ignore if response too weak or absurd corrections
-            if resp > self.min_resp and abs(dx) < 0.1 * self.w and abs(dy) < 0.1 * self.h:
-                win = self._window(pos + np.array([dx, dy]))
-                if win is None:
-                    return False
-                ix, iy, sl, (fx, fy) = win
-                cov = self.wsum[sl] > 0.05
-
-        # warpAffine to use the sub pixel information
-        M = np.float32([[1, 0, fx], [0, 1, fy]])  # content moves by the fractional part
-        img = cv2.warpAffine(img, M, (self.w, self.h), flags=cv2.INTER_LINEAR)
-        if self.DIS and cov.mean() > 0.4:
-            img = self._local_align(img, self.out[sl], cov)
-
-        # split between low and high frequency
-        f32 = img.astype(np.float32)
-        lo = cv2.GaussianBlur(f32, (0, 0), self.sigma)
-        detail = f32 - lo
-
-        # low frequencies: weighted average of every pass
-        self.acc[sl] += self.wgt[..., None] * lo
-        self.wsum[sl] += self.wgt
-
-        # details: keep the details from the most centred frame
-        better = self.wgt > self.best[sl]
-        np.copyto(self.hi[sl], detail, where=better[..., None])
-        np.copyto(self.best[sl], self.wgt, where=better)
-
-        # output reconstruction
-        low = self.acc[sl] / np.maximum(self.wsum[sl], 1e-6)[..., None]
-        self.out[sl] = np.clip(low + self.hi[sl], 0, 255).astype(np.uint8)
-
-        # update covered area
-        self.x0, self.y0 = min(self.x0, ix), min(self.y0, iy)
-        self.x1, self.y1 = max(self.x1, ix + self.w), max(self.y1, iy + self.h)
-        return True
-
-    def image(self, ghosts):
-        """Static scene: nothing to remove, so no ghosts in phase 2."""
-        return crop_pano(self.out[self.y0:self.y1, self.x0:self.x1])
-
-
-# ---------------------------------------------------------------------------
 # Diaporama: phase 3, clean panorama and ghosts, SIFT/RANSAC tracking
 # ---------------------------------------------------------------------------
 def ransac_shift(a, b, threshold=2.0, hypotheses=500):
@@ -399,6 +198,16 @@ class DiaporamaEngine:
     background and ghosts segmented on the whole panorama."""
 
     def __init__(self, frame):
+        self._setup(frame)
+
+        # frame 0 restricted to its valid (eroded) area: rim and outside = no data
+        first, _ = self._to_canvas(self.warp(frame), self.pos)
+        # 40 full-canvas frames in memory. threshold: phase 3 uses 5, too low for
+        # small noisy phone images (people stay in the background, sky patches become ghosts)
+        self.segmenter = FrameDifferencing(first, ghost_past=40, alpha=0.1, threshold=15)
+
+    def _setup(self, frame):
+        """Cylinder projection, canvas and SIFT tracker, shared with phase 2."""
         self.h, self.w = frame.shape[:2]
         self.warp, frame_mask, self.inner = cylinder_setup(self.h, self.w)
 
@@ -411,11 +220,18 @@ class DiaporamaEngine:
         self.features_prev = None  # to be matched with the next frame
         self.pos = np.zeros(2)  # position relative to frame 0, reference frame no offset
 
-        # frame 0 restricted to its valid (eroded) area: rim and outside = no data
-        first, _ = self._to_canvas(self.warp(frame), self.pos)
-        # 40 full-canvas frames in memory. threshold: phase 3 uses 5, too low for
-        # small noisy phone images (people stay in the background, sky patches become ghosts)
-        self.segmenter = FrameDifferencing(first, ghost_past=40, alpha=0.1, threshold=15)
+    def _track(self, img):
+        """Chain the SIFT/RANSAC shift of img (on the cylinder) onto self.pos,
+        False if unreliable."""
+        features_cur = self.tracker.track_features(img)
+        if self.features_prev is not None:
+            shift, inliers = self.tracker.match_shift(features_cur, self.features_prev)  # x_prev = x_cur + shift
+            # unreliable features: skip this frame, the next one is matched to the last good one
+            if shift is None or inliers < 12:
+                return False
+            self.pos = self.pos + shift  # chain the shifts
+        self.features_prev = features_cur
+        return True
 
     def _to_canvas(self, img, pos):
         """Shift a cylinder frame onto the whole canvas, black outside its valid area."""
@@ -436,14 +252,8 @@ class DiaporamaEngine:
 
     def process(self, frame):
         img = self.warp(frame)
-        features_cur = self.tracker.track_features(img)
-        if self.features_prev is not None:
-            shift, inliers = self.tracker.match_shift(features_cur, self.features_prev)  # x_prev = x_cur + shift
-            # unreliable features: skip this frame, the next one is matched to the last good one
-            if shift is None or inliers < 12:
-                return False
-            self.pos = self.pos + shift  # chain the shifts
-        self.features_prev = features_cur
+        if not self._track(img):
+            return False  # unreliable shift, skipped
 
         warped, valid = self._to_canvas(img, self.pos)
         if not valid.any():
@@ -459,6 +269,33 @@ class DiaporamaEngine:
     def image(self, ghosts):
         pano = self.segmenter.ghosts() if ghosts else self.segmenter._background()
         return crop_pano(pano)  # crop unused black borders
+
+
+# ---------------------------------------------------------------------------
+# Personless diaporama: phase 2, panorama of a static scene, SIFT/RANSAC tracking
+# ---------------------------------------------------------------------------
+class PanoramaEngine(DiaporamaEngine):
+    """phase2 from src/phases.py (stitch() in src/stitching/stitching.py): same
+    SIFT/RANSAC tracking and placement as phase 3, without the segmentation.
+    Each new frame is pasted over the previous ones."""
+
+    def __init__(self, frame):
+        self._setup(frame)
+        self.panorama = np.zeros((self.pano_h, self.pano_w, 3), np.uint8)
+
+    def process(self, frame):
+        img = self.warp(frame)
+        if not self._track(img):
+            return False  # unreliable shift, skipped
+        warped, valid = self._to_canvas(img, self.pos)
+        if not valid.any():
+            return False  # frame is outside the canvas
+        self.panorama[valid] = warped[valid]  # paste over the previous frames
+        return True
+
+    def image(self, ghosts):
+        """Static scene: nothing to remove, so no ghosts in phase 2."""
+        return crop_pano(self.panorama)  # crop unused black borders
 
 
 # ---------------------------------------------------------------------------
