@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Background Camera</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light;
+    --background: #fff; --foreground: #0a0a0a;
+    --muted: #f5f5f5; --muted-foreground: #737373;
+    --border: #e5e5e5; --ring: #a3a3a3;
+    --primary: #0a0a0a; --primary-foreground: #fff; --primary-hover: #262626;
+    --tab-shadow: 0 1px 2px rgb(0 0 0 / .1);
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--background); color: var(--foreground); font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+  main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 48px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 8px; }
+  h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -.02em; }
+  .badge { min-width: 0; padding: 2px 10px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
+  .card { min-width: 0; margin: 0; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); }
+  .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 16px; }
+  .field { display: grid; align-content: start; gap: 6px; min-width: 0; }
+  .label { font-size: 13px; line-height: 20px; font-weight: 500; }
+  .btn, select { width: 100%; height: 36px; border-radius: 6px; font: inherit; font-weight: 500; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; padding: 0 16px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); cursor: pointer; transition: background-color .15s, color .15s; white-space: nowrap; }
+  .btn:hover:not(:disabled) { background: var(--muted); }
+  .btn.primary { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
+  .btn.primary:hover:not(:disabled) { border-color: var(--primary-hover); background: var(--primary-hover); }
+  select { min-width: 0; padding: 0 10px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); font-weight: 400; }
+  button:disabled, select:disabled { opacity: .5; cursor: not-allowed; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; height: 36px; padding: 3px; border-radius: 8px; background: var(--muted); }
+  .tabs button { min-width: 0; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: var(--muted-foreground); font: inherit; font-weight: 500; cursor: pointer; transition: color .15s; }
+  .tabs button:hover:not(:disabled) { color: var(--foreground); }
+  .hint { color: var(--muted-foreground); font-size: 12px; line-height: 16px; }
+  .btn.icon-btn { flex: none; width: 28px; height: 28px; padding: 0; }
+  .tabs button[aria-pressed=true] { background: var(--background); color: var(--foreground); box-shadow: var(--tab-shadow); }
+  .views { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
+  .views .card { display: grid; gap: 10px; }
+  figcaption { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 28px; font-size: 13px; line-height: 20px; font-weight: 500; }
+  .frame { aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid var(--border); border-radius: 6px; background: var(--muted); }
+  video, canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .buffer { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center; }
+  .buffer-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+  #bufferLabel { color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; }
+  progress { display: block; width: 100%; height: 6px; overflow: hidden; border: 0; border-radius: 999px; background: var(--muted); appearance: none; -webkit-appearance: none; }
+  progress::-webkit-progress-bar { background: var(--muted); }
+  progress::-webkit-progress-value { background: var(--primary); }
+  progress::-moz-progress-bar { background: var(--primary); }
+  #reset { width: auto; }
+  @media (max-width: 480px) { main { padding-top: 20px; } header { align-items: flex-start; } .buffer { grid-template-columns: 1fr; } #reset { width: 100%; } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Background Camera</h1>
+    <div id="status" class="badge" role="status">Preparing…</div>
+  </header>
+
+  <section class="card controls">
+    <div class="field">
+      <span class="label">Video input</span>
+      <button id="allow" class="btn primary" disabled>Allow camera</button>
+      <select id="devices" aria-label="Video input" hidden></select>
+    </div>
+    <div class="field">
+      <span class="label">Mode</span>
+      <div class="tabs" id="mode">
+        <button data-value="static" aria-pressed="true">Static</button>
+        <button data-value="diaporama" aria-pressed="false">Diaporama</button>
+      </div>
+      <span id="modeHint" class="hint"></span>
+    </div>
+    <div class="field">
+      <span class="label">Moving objects</span>
+      <div class="tabs" id="ghosts">
+        <button data-value="off" aria-pressed="true">No ghosts</button>
+        <button data-value="on" aria-pressed="false">Ghosts</button>
+      </div>
+      <span id="ghostsHint" class="hint"></span>
+    </div>
+    <div class="field">
+      <span class="label">Capture</span>
+      <button id="capture" class="btn primary" disabled>Start</button>
+    </div>
+  </section>
+
+  <section class="views">
+    <figure class="card">
+      <figcaption>Camera</figcaption>
+      <div class="frame"><video id="video" autoplay playsinline muted></video></div>
+    </figure>
+    <figure class="card">
+      <figcaption>
+        <span id="outputLabel">Panorama</span>
+        <button id="save" class="btn icon-btn" type="button" title="Save picture" aria-label="Save picture" disabled>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
+        </button>
+      </figcaption>
+      <div class="frame"><canvas id="output" width="640" height="360"></canvas></div>
+    </figure>
+  </section>
+
+  <section class="card buffer">
+    <div>
+      <div class="buffer-head">
+        <span class="label">Buffer</span>
+        <span id="bufferLabel">0 images</span>
+      </div>
+      <progress id="bufferBar" value="0" max="300" aria-label="Buffer"></progress>
+    </div>
+    <button id="reset" class="btn" disabled>Reset buffer</button>
+  </section>
+</main>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const CAPTURE_WIDTH = 360;
+const CAPTURE_INTERVAL_MS = 200;
+
+const state = { mode: 'static', ghosts: false, ready: false, capturing: false, busy: false, count: 0, max: 300, size: null, stream: null, lastSent: 0, hasImage: false };
+const grab = document.createElement('canvas');
+const grabContext = grab.getContext('2d', { willReadFrequently: true });
+const outputContext = $('output').getContext('2d');
+let worker;
+
+const setStatus = (text) => { $('status').textContent = text; };
+
+function refreshControls() {
+  const hasCamera = Boolean(state.stream);
+  $('capture').disabled = !state.ready || !hasCamera || state.count >= state.max;
+  $('capture').textContent = state.capturing ? 'Pause' : (state.count ? 'Resume' : 'Start');
+  $('reset').disabled = !state.ready || state.count === 0;
+  $('bufferLabel').textContent = `${state.count} / ${state.max} images`;
+  $('bufferBar').max = state.max;
+  $('bufferBar').value = state.count;
+  // Static is phase 2 (static scene, no ghosts), Diaporama is phase 3
+  const diaporama = state.mode === 'diaporama';
+  $('outputLabel').textContent = diaporama ? `Clean panorama${state.ghosts ? ' with ghosts' : ''}` : 'Panorama';
+  $('modeHint').textContent = diaporama ? 'Phase 3 · people removed, SIFT/RANSAC tracking' : 'Phase 2 · static scene, Fourier tracking';
+  $('ghosts').querySelectorAll('button').forEach((b) => { b.disabled = !diaporama; });
+  $('ghostsHint').textContent = diaporama ? '' : 'Diaporama only';
+  $('save').disabled = !state.hasImage;
+}
+
+function drawResult(image) {
+  const canvas = $('output');
+  canvas.width = image.width;
+  canvas.height = image.height;
+  outputContext.putImageData(new ImageData(new Uint8ClampedArray(image.data), image.width, image.height), 0, 0);
+  state.hasImage = true;
+}
+
+function clearResult() {
+  const canvas = $('output');
+  canvas.width = 640; canvas.height = 360;
+  state.hasImage = false;
+}
+
+function savePicture() {
+  $('output').toBlob((blob) => {
+    if (!blob) return;
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
+    const kind = state.mode === 'diaporama' ? (state.ghosts ? 'diaporama_ghosts' : 'diaporama') : 'static';
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `${kind}_${stamp}.png`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  }, 'image/png');
+}
+
+function onWorkerMessage({ data }) {
+  if (data.type === 'ready') {
+    state.ready = true;
+    state.max = data.maxFrames;
+    $('allow').disabled = false;
+    setStatus(navigator.serviceWorker?.controller ? 'Ready, works offline' : 'Ready');
+    refreshControls();
+  } else if (data.type === 'progress') {
+    setStatus(`Reprocessing ${data.done} / ${data.total}`);
+  } else if (data.type === 'result') {
+    state.busy = false;
+    state.count = data.count;
+    if (data.image) drawResult(data.image);
+    if (data.cleared) clearResult();
+    if (state.count >= state.max && state.capturing) {
+      state.capturing = false;
+      setStatus('Buffer full, reset it to capture again');
+    } else if (state.capturing) {
+      setStatus(data.tracked ? 'Capturing' : 'Tracking lost, move back slowly');
+    } else if (state.count < state.max) {
+      setStatus('Ready, works offline');
+    }
+    refreshControls();
+  } else if (data.type === 'error') {
+    state.busy = false;
+    state.capturing = false;
+    setStatus(data.message);
+    refreshControls();
+  }
+}
+
+async function openCamera(deviceId) {
+  state.stream?.getTracks().forEach((track) => track.stop());
+  const video = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } };
+  state.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...video, width: { ideal: 640 } } });
+  $('video').srcObject = state.stream;
+  await $('video').play();
+
+  const current = state.stream.getVideoTracks()[0].getSettings().deviceId;
+  const inputs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+  $('devices').replaceChildren(...inputs.map((d, i) => new Option(d.label || `Camera ${i + 1}`, d.deviceId, false, d.deviceId === current)));
+  $('allow').hidden = true;
+  $('devices').hidden = false;
+  refreshControls();
+}
+
+async function tryCamera(deviceId) {
+  if (!navigator.mediaDevices?.getUserMedia) return setStatus('Camera needs an HTTPS page');
+  try {
+    await openCamera(deviceId);
+    setStatus('Camera ready');
+  } catch (error) {
+    state.stream = null;
+    $('allow').hidden = false;
+    $('devices').hidden = true;
+    setStatus(error.name === 'NotAllowedError' ? 'Camera blocked, allow it in the browser settings' : `Camera error: ${error.message}`);
+    refreshControls();
+  }
+}
+
+function captureFrame() {
+  const video = $('video');
+  if (!video.videoWidth) return;
+  // The size is fixed by the first image so every image in the buffer matches.
+  if (!state.size || state.count === 0) {
+    const scale = CAPTURE_WIDTH / Math.max(video.videoWidth, video.videoHeight);
+    state.size = { w: Math.round(video.videoWidth * scale / 2) * 2, h: Math.round(video.videoHeight * scale / 2) * 2 };
+  }
+  const { w, h } = state.size;
+  if (grab.width !== w || grab.height !== h) { grab.width = w; grab.height = h; }
+  const cover = Math.max(w / video.videoWidth, h / video.videoHeight);
+  const sw = w / cover, sh = h / cover;
+  grabContext.drawImage(video, (video.videoWidth - sw) / 2, (video.videoHeight - sh) / 2, sw, sh, 0, 0, w, h);
+  const { data } = grabContext.getImageData(0, 0, w, h);
+  state.busy = true;
+  worker.postMessage({ type: 'frame', data: data.buffer, width: w, height: h }, [data.buffer]);
+}
+
+function loop(now) {
+  if (state.capturing && !state.busy && now - state.lastSent >= CAPTURE_INTERVAL_MS) {
+    state.lastSent = now;
+    captureFrame();
+  }
+  requestAnimationFrame(loop);
+}
+
+function bindToggle(id, apply) {
+  $(id).addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (!button || button.getAttribute('aria-pressed') === 'true') return;
+    $(id).querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === button)));
+    apply(button.dataset.value);
+    if (state.ready) {
+      state.busy = state.count > 0;
+      worker.postMessage({ type: 'options', mode: state.mode, ghosts: state.ghosts });
+    }
+    refreshControls();
+  });
+}
+
+bindToggle('mode', (value) => { state.mode = value; });
+bindToggle('ghosts', (value) => { state.ghosts = value === 'on'; });
+$('save').addEventListener('click', savePicture);
+$('allow').addEventListener('click', () => tryCamera());
+$('devices').addEventListener('change', (event) => tryCamera(event.target.value));
+$('capture').addEventListener('click', () => {
+  state.capturing = !state.capturing;
+  setStatus(state.capturing ? 'Capturing' : 'Paused');
+  refreshControls();
+});
+$('reset').addEventListener('click', () => {
+  state.capturing = false;
+  state.busy = true;
+  worker.postMessage({ type: 'reset' });
+});
+
+async function start() {
+  if (location.protocol === 'file:') {
+    setStatus('Cannot run from a file. In the website folder run: python -m http.server 8000, then open http://localhost:8000');
+    return;
+  }
+  if ('serviceWorker' in navigator) {
+    try {
+      setStatus('Saving for offline use…');
+      await navigator.serviceWorker.register('sw.js');
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) {
+        await new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+      }
+    } catch (error) {
+      console.warn('Offline mode unavailable', error);
+    }
+  }
+  setStatus('Starting Python…');
+  worker = new Worker('src/worker.js', { type: 'module' });
+  worker.onmessage = onWorkerMessage;
+  worker.onerror = (event) => setStatus(`Worker error: ${event.message}`);
+  requestAnimationFrame(loop);
+}
+
+refreshControls();
+start();
+</script>
+</body>
+</html>
