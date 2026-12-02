@@ -25,3 +25,4 @@ packages = ["src"]
 
 [project.scripts]
 main = "src.main:main"
+all = "src.run_all:main"

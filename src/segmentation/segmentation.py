@@ -51,7 +51,7 @@ class BackgroundSubtractor(ABC):
 
 class FrameDifferencing(BackgroundSubtractor):
     def __init__(
-        self, frame, step_size=100, threshold=5, alpha=0.01, ghost_past: int = 150
+        self, frame, step_size=100, threshold=5, alpha=0.05, ghost_past: int = 150
     ):
         super().__init__(frame)
         self.step_size = step_size
@@ -113,7 +113,7 @@ class FrameDifferencing(BackgroundSubtractor):
         # running average only on valid background pixels already seen before
         dilated = cv2.dilate(self._mask, self.kernel_close)
         keep = valid & (new == False) & (dilated == 0)
-        cv2.accumulateWeighted(frame, self.B, self.alpha, mask=keep)
+        cv2.accumulateWeighted(frame, self.B, self.alpha, mask=keep.astype(np.uint8))
 
     def ghosts(self, ghost_number: int = 15) -> np.ndarray:
         ghost_img = self.B.copy().astype(np.float32)

@@ -31,8 +31,12 @@ def main():
     parser.add_argument("--output", type=str, default=DEFAULT_OUTPUT_NAME)
     parser.add_argument("--phase", type=int, required=True, choices=[1, 2, 3])
     parser.add_argument("--ghostify", action="store_true")
-    # parser.add_argument("--robust", action="store_true")
     parser.add_argument("--tracking-scale", type=int, default=1)
+    parser.add_argument(
+        "--phase2method",
+        type=str,
+        default="SIRA",
+    )
     args = parser.parse_args()
 
     # load video frames
@@ -47,6 +51,6 @@ def main():
     if args.phase == 1:
         phase1(frames, args.segmentation, args.headless, args.output)
     if args.phase == 2:
-        phase2(frames, args.output)
+        phase2(frames, args.output, method=args.phase2method)
     if args.phase == 3:
-        phase3(frames, args.segmentation)
+        phase3(frames, args.segmentation, ghostify=args.ghostify)
