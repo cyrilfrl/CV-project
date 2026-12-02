@@ -5,14 +5,12 @@ import numpy as np
 
 MAX_FRAMES = 300
 GHOST_NUMBER = 15
-CYLINDER_FOCAL = 0.75  # src/config.py: opening angle of the camera / 100
+CYLINDER_FOCAL = 0.75  # src/config.py
 
-# Every captured image, in BGR like the original pipeline.
-buffer = []
-
+buffer = [] # buffer for images
 
 # ---------------------------------------------------------------------------
-# Helpers, from src/utils.py, src/tracking/tracking.py and src/stitching/stitching.py
+# src/utils.py, src/tracking/tracking.py and src/stitching/stitching.py
 # ---------------------------------------------------------------------------
 def resize_gray_u8(im, scale):
     return cv2.resize(
