@@ -174,7 +174,7 @@ def phase2(
         cov = wsum[sl] > 0.05  # not consider pixels with low weights (border)
         if cov.mean() > 0.4:  # enough covering between canvas and frame
             # apply a first wrapAffine to use the sub pixel information
-            M = np.float32([[1, 0, fx], [0, 1, fy]])
+            M = np.float32([[1, 0, fx], [0, 1, fy]])  # create homography matrix
             img = cv2.warpAffine(img, M, (w_img, h_img), flags=cv2.INTER_LINEAR)
 
             g_canvas = resize_gray_f32(out[sl], scale)
