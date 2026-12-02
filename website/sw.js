@@ -14,11 +14,15 @@ const RUNTIME = [
 const APP = ['./', 'src/worker.js', 'src/pipeline.py'];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE)
-      .then((cache) => cache.addAll([...APP, ...RUNTIME].map((url) => new Request(url, { cache: 'reload' }))))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await cache.addAll(APP.map((url) => new Request(url, { cache: 'reload' })));
+    // The Pyodide files only change with VERSION: download only the missing ones.
+    for (const url of RUNTIME) {
+      if (!(await cache.match(url))) await cache.add(new Request(url, { cache: 'reload' }));
+    }
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
@@ -36,20 +40,20 @@ self.addEventListener('fetch', (event) => {
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     const key = request.mode === 'navigate' ? './' : request;
-    const cached = await cache.match(key, { ignoreSearch: true });
 
     if (new URL(request.url).pathname.includes('/src/pyodide/')) {
-      return cached || fetch(request);
+      return (await cache.match(key, { ignoreSearch: true })) || fetch(request);
     }
-    // Page and pipeline: answer instantly, refresh in the background for next time.
-    const refresh = fetch(request).then((response) => {
+    // Page, worker and pipeline: network first so a new version shows at once,
+    // the saved copy only when offline.
+    try {
+      const response = await fetch(request);
       if (response.ok) cache.put(key, response.clone());
       return response;
-    });
-    if (cached) {
-      event.waitUntil(refresh.catch(() => {}));
-      return cached;
+    } catch (error) {
+      const cached = await cache.match(key, { ignoreSearch: true });
+      if (cached) return cached;
+      throw error;
     }
-    return refresh;
   })());
 });
