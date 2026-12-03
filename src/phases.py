@@ -95,6 +95,48 @@ def phase1(
 #     save_output(crop_pano(pano, "both"), f"pano_{output_name}")
 
 
+def add_ghosts(bg, archive, x0, y0, wgt, thr=30, min_opacity=0.25, sigma=3):
+    """Compose snapshots of the moving subject over the clean background.
+
+    bg      : final panorama (cropped to the covered area), uint8
+    archive : list of (aligned frame, ix, iy), chronological, already evenly spaced
+    x0, y0  : canvas position of the top-left corner of bg
+    wgt     : per-frame weight map (0 outside the valid area, fades towards the border)
+    """
+    out = bg.astype(np.float32)
+    bg_blur = cv2.GaussianBlur(out, (0, 0), sigma)
+    k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    edge = np.clip(wgt * 3, 0, 1)  # fades the ghost towards the frame border
+
+    k = len(archive)  # already regularly spaced
+    opacity = np.linspace(min_opacity, 1.0, k)  # oldest faint, newest opaque
+
+    for o, (img, ix, iy) in zip(opacity, archive):
+        h, w = img.shape[:2]
+        sl = (slice(iy - y0, iy - y0 + h), slice(ix - x0, ix - x0 + w))
+        p = img.astype(np.float32)
+
+        # foreground mask: |frame - final background|, on blurred images
+        d = np.abs(cv2.GaussianBlur(p, (0, 0), sigma) - bg_blur[sl]).max(axis=2)
+        m = ((d > thr) & (wgt > 0.05)).astype(np.uint8) * 255
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, k_open)  # remove noise
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k_close)  # reconnect pieces
+
+        # fill holes: keep only large blobs, fully filled
+        cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        m = np.zeros_like(m)
+        for c in cnts:
+            if cv2.contourArea(c) > 800:
+                cv2.drawContours(m, [c], -1, 255, cv2.FILLED)
+
+        # soft alpha: (1-a)*dst + a*frame, so a = 0 leaves the background untouched
+        a = cv2.GaussianBlur(m, (0, 0), 3).astype(np.float32) / 255 * o * edge
+        dst = out[sl]  # view
+        dst += a[..., None] * (p - dst)
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
 def phase2(
     frames, output_name: str = DEFAULT_OUTPUT_NAME, scale=2, min_resp=0.1, DIS=True
 ):
@@ -137,13 +179,13 @@ def phase2(
     # Dense Inverse Search: find a field of displacement so different for each pixels !
     # Useful for noise and distortions from the camera itself inside a single frame
     # but also for a better integration of neighboring frames
-    dis = cv2.DISOpticalFlow.create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+    dis = cv2.DISOpticalFlow.create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
     # need coordinate grid for the remapping transformation
     gx, gy = np.meshgrid(
         np.arange(w_img, dtype=np.float32), np.arange(h_img, dtype=np.float32)
     )
 
-    def local_align(img, ref, cov, smooth=2, max_px=6):
+    def local_align(img, ref, cov, smooth=2, max_px=10):
         """
         Warp img so that it matches ref (canvas patch), only where ref is covered.
         """
@@ -172,7 +214,7 @@ def phase2(
 
         # consolidation: measure this frame against the canvas itself
         cov = wsum[sl] > 0.05  # not consider pixels with low weights (border)
-        if cov.mean() > 0.4:  # enough covering between canvas and frame
+        if cov.mean() > 0.2:  # enough covering between canvas and frame
             # apply a first wrapAffine to use the sub pixel information
             M = np.float32([[1, 0, fx], [0, 1, fy]])
             img = cv2.warpAffine(img, M, (w_img, h_img), flags=cv2.INTER_LINEAR)
@@ -200,7 +242,7 @@ def phase2(
         img = cv2.warpAffine(img, M, (w_img, h_img), flags=cv2.INTER_LINEAR)
 
         # if enough covering apply DIS
-        if cov.mean() > 0.4 and DIS:
+        if cov.mean() > 0.2 and DIS:
             img = local_align(img, out[sl], cov)
 
         # split between low and high frequency
@@ -234,170 +276,183 @@ def phase2(
 
 
 def phase3(
-    frames,
-    segmentation: str,
-    headless: bool = False,
-    ghostify: bool = False,
-    tracking_scale: int = 1,
+    frames, output_name: str = DEFAULT_OUTPUT_NAME, scale=2, min_resp=0.1, DIS=True
 ):
-    """Stitch frames of an image and optionally segment the background and add ghosts.
+    """Create panorama
 
     Args:
-        frames (_type_): _description_
-        segmentation (str): _description_
-        headless (bool, optional): _description_. Defaults to False.
-        ghostify (bool, optional): _description_. Defaults to False.
-        detail (int, optional): _description_. Defaults to 1.
-        robust (bool, optional): _description_. Defaults to False.
-
-    Returns:
-        _type_: _description_
+        frames
+        output_name
+        scale: scale reduction for phaseCorrelate and DIS
+        min_resp: minimum response for phaseCorrelate
+        DIS: activate DIS or not
     """
-    # map images, avoid stretching when rotating phone and get elongated images
-    h_img, w_img, _ = frames[0].shape
-    f = CYLINDER_FOCAL * w_img
-    map_x, map_y = cylindrical_maps_lookup_tables(w_img, h_img, f)
-    frames = [
-        cv2.remap(f, map_x, map_y, cv2.INTER_LINEAR) for f in frames
-    ]  # INTER_LINEAR: the map positions are not integers
-    frame_mask = cv2.remap(
-        np.full((h_img, w_img), 255, dtype=np.uint8), map_x, map_y, cv2.INTER_NEAREST
-    )  # cv2.INTER_NEAREST to avoid interpolation artifacts in the mask
-    inner_frame_mask = cv2.erode(
-        frame_mask, _kernel(15), borderType=cv2.BORDER_CONSTANT, borderValue=0
-    )  # outer black pixel remove
+    h_img, w_img = frames[0].shape[:2]
+    warp, inner = cylinder_setup(h_img, w_img)
+    # canvas geometry
+    # (size of canvas) (position of image 0)
+    (H, W), (ox, oy) = (3 * h_img, 9 * w_img), (4 * w_img, h_img)
 
-    # panorama size is a full turn at most
-    pano_w, pano_h = get_diapo_dims(w_img, h_img)
-    logger.info(f"Canvas size: [{pano_w}, {pano_h}]")
+    # weight: 1 at the frame centre, 0 at the corner and outside the valid area
+    # information at the center of the frame is more reliable
+    yy, xx = np.mgrid[0:h_img, 0:w_img].astype(np.float32)
+    # parabolica
+    d2 = (xx - w_img / 2) ** 2 + (yy - h_img / 2) ** 2
+    # 0 at corners
+    wgt = ((d2.max() - d2) / d2.max()).astype(np.float32)
+    wgt[inner == 0] = 0  # 0 if outside of mask
 
-    # place frame 0 in the middle of the canvas
-    T_offset = np.array(
-        [  # homography mapping to the center of the panorama
-            [
-                1,
-                0,
-                (pano_w - w_img) // 2,
-            ],  # at the center of the panorama, shift by half image width
-            [0, 1, (pano_h - h_img) // 2],
-            [0, 0, 1],
-        ],
-        dtype=np.float64,
-    )
-    first_warped = cv2.warpPerspective(frames[0], T_offset, (pano_w, pano_h))
+    # float32 for the accumulators to absorb the sum and int8 for the display
+    acc = np.zeros((H, W, 3), np.float32)  # sum of weights * low frequencies
+    wsum = np.zeros((H, W), np.float32)  # sum of weights
+    out = np.zeros((H, W, 3), np.uint8)  # acc / wsum, kept up to date for the display
 
-    # valid (eroded) area of frame 0 on the canvas
-    seen_mask = cv2.warpPerspective(inner_frame_mask, T_offset, (pano_w, pano_h))
+    hi = np.zeros((H, W, 3), np.float32)  # detail layer, taken from the best frame only
+    best = np.zeros((H, W), np.float32)  # best weight seen so far per canvas pixel
 
-    # background
-    clean_panorama = first_warped.copy()
-
-    # feature tracking setup
-    track_w, track_h = get_tracking_dims(w_img, h_img, tracking_scale)
-    S_track = np.array(
-        [
-            [1.0 / tracking_scale, 0.0, 0.0],
-            [0.0, 1.0 / tracking_scale, 0.0],
-            [0.0, 0.0, 1.0],
-        ],
-        dtype=np.float64,
-    )
-    S_track_inv = np.linalg.inv(S_track)
-    track_mask = cv2.resize(
-        frame_mask, (track_w, track_h), interpolation=cv2.INTER_NEAREST
-    )
-    tracker = SiftTracker(
-        tracking_dims=(track_w, track_h),
-        nfeatures=4000,
-        mask=track_mask,
-        approximate=False,
-    )
-    features_prev = tracker.track_features(
-        frames[0]
-    )  # to be matched with the next frame, starting condition
-
-    # homography online estimations
-    H_prev = np.eye(3)  # homography of the previous frame, reference frame no offset
-
-    # segmenter
-    first_background = first_warped.copy()
-    first_background[seen_mask == 0] = (
-        0  # frame 0 restricted to its valid (eroded) area: rim and outside = no data
-    )
-    segmenter = SEGMENTERS[segmentation](
-        first_background, ghost_past=40, alpha=0.1
-    )  # 40 full-canvas frames in memory, >= step_size
-
-    # open the display
-    display = None if headless else Display()
-
-    for idx, frame in enumerate(frames):
-        logger.info(f"Processing frame {idx + 1}/{len(frames)}")
-
-        # tracking (chain the homographies)
-        if idx > 0:
-            features_cur = tracker.track_features(frame)
-            shift, inliers = tracker.match_shift(
-                features_cur, features_prev
-            )  # x_prev = x_cur + shift
-            # unreliable features found, skip and this frame and next matched to the last good one
-            if shift is None or inliers < 12:
-                logger.warning(f"Frame {idx + 1}: unreliable shift, skipped")
-                continue
-
-            H_step = np.array(
-                [[1, 0, shift[0]], [0, 1, shift[1]], [0, 0, 1]], dtype=np.float64
+    conf = np.zeros((H, W), np.float32)  # per-pixel background confidence
+    thr, c_init, c_max = 15, 1.0, 50.0
+    k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+    archive = []  # snapshots for the ghosts
+    ghost_window, ghost_number = 100, 10
+    snap = set(
+        np.round(
+            np.linspace(
+                max(0, len(frames) - ghost_window), len(frames) - 1, ghost_number
             )
+        ).astype(int)
+    )
 
-            # reduce, shift, grow back to full size, shift relative to the previous frame
-            H_cur = H_prev @ S_track_inv @ H_step @ S_track
+    sigma = 6  # split between "low" and "detail" (pixels)
+    x0, y0, x1, y1 = W, H, 0, 0  # covered area
+    display = Display()
 
-            # update prev homography as current for next frame
-            H_prev, features_prev = H_cur, features_cur
+    # Dense Inverse Search: find a field of displacement so different for each pixels !
+    # Useful for noise and distortions from the camera itself inside a single frame
+    # but also for a better integration of neighboring frames
+    dis = cv2.DISOpticalFlow.create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    # need coordinate grid for the remapping transformation
+    gx, gy = np.meshgrid(
+        np.arange(w_img, dtype=np.float32), np.arange(h_img, dtype=np.float32)
+    )
 
-        # homography to place the current frame on the panorama
-        H_to_pano = T_offset @ H_prev
+    def local_align(img, ref, cov, smooth=6, max_px=10):
+        """
+        Warp img so that it matches ref (canvas patch), only where ref is covered.
+        """
+        # flow : where to look in img to find what is at position (x,y) in ref
+        flow = dis.calc(
+            resize_gray_u8(ref, scale), resize_gray_u8(img, scale), None
+        )  # ref(x) ~ img(x + flow)
+        flow = cv2.resize(flow, (w_img, h_img)) * scale  # scale back
 
-        # warp the current frame onto the whole canvas
-        warped_frame = cv2.warpPerspective(frame, H_to_pano, (pano_w, pano_h))
-        valid_zone = (
-            cv2.warpPerspective(
-                inner_frame_mask, H_to_pano, (pano_w, pano_h), flags=cv2.INTER_NEAREST
-            )
-            > 0
-        )
-        if not valid_zone.any():  # frame is outside the canvas
+        # smooth: only slow variations, flow contains a lot of noise
+        # increase smooth if there is still miss alignement
+        # decrease smooth if some noise, ondulations appears
+        flow = cv2.GaussianBlur(flow, (0, 0), smooth)
+        flow = np.clip(flow, -max_px, max_px)  # discard too big displacement, outliers
+        # 0 where the canvas is empty
+        flow *= cv2.GaussianBlur(cov.astype(np.float32), (0, 0), 10)[..., None]
+
+        # apply the displacement for each pixel
+        return cv2.remap(img, gx + flow[..., 0], gy + flow[..., 1], cv2.INTER_LINEAR)
+
+    for idx, img, pos in track(frames, warp, scale, min_resp):
+        win = window(pos, ox, oy, w_img, h_img, W, H)
+        if win is None:  # check positions
             continue
+        ix, iy, sl, (fx, fy) = win
 
-        # black / 0 where the frame is not (removes the eroded rim)
-        outside_frame = np.logical_not(valid_zone)  # where the frame has no valid pixel
-        warped_frame[outside_frame] = 0
-        valid_pano = valid_zone.astype(np.uint8) * 255
+        # consolidation: measure this frame against the canvas itself
+        cov = wsum[sl] > 0.05  # not consider pixels with low weights (border)
+        if cov.mean() > 0.2:  # enough covering between canvas and frame
+            # apply a first wrapAffine to use the sub pixel information
+            M = np.float32([[1, 0, fx], [0, 1, fy]])
+            img = cv2.warpAffine(img, M, (w_img, h_img), flags=cv2.INTER_LINEAR)
 
-        # segment, then update the background with the background pixels only
-        segmenter.segment(warped_frame, valid_pano)
-        segmenter.update(warped_frame, valid_pano)
-        clean_panorama = segmenter._background()
+            g_canvas = resize_gray_f32(out[sl], scale)
+            # put img to 0 where the canvas does not exist
+            # phaseCorrelate only on the slice zone
+            g_img = resize_gray_f32(img * cov[..., None], scale)
 
-        # display progress
-        if display is not None:
-            display.update(
-                cv2.resize(frame, (w_img, h_img)),
-                cv2.resize(clean_panorama, (w_img, h_img)),
-            )
+            # see track function
+            hann = cv2.createHanningWindow(g_canvas.shape[::-1], cv2.CV_32F)
+            (sx, sy), resp = cv2.phaseCorrelate(g_canvas, g_img, hann)
+            dx, dy = -sx * scale, -sy * scale  # same sign convention as track()
 
-    # finished processing all frames, close the display
-    logger.debug("Closing the display...")
-    if display is not None:
-        display.close()
+            # ignore if response too weak or absurd corrections
+            if resp > min_resp and abs(dx) < 0.1 * w_img and abs(dy) < 0.1 * h_img:
+                pos = pos + np.array([dx, dy])  # update correct position
+                win = window(pos, ox, oy, w_img, h_img, W, H)
+                if win is None:
+                    continue
+                ix, iy, sl, (fx, fy) = win
 
-    # build output
-    if ghostify:
-        logger.info("Adding ghosts...")
-        clean_panorama = segmenter.ghosts()
+        # wrapAffine to use sub pixel information
+        M = np.float32([[1, 0, fx], [0, 1, fy]])  # content moves by the fractional part
+        img = cv2.warpAffine(img, M, (w_img, h_img), flags=cv2.INTER_LINEAR)
 
-    # crop unused black borders
-    clean_panorama = crop_pano(clean_panorama, direction="both")
-    save_output(clean_panorama, f"{datetime.datetime.now():%Y-%m-%d_%H-%M-%S}.png")
+        # if enough covering apply DIS
+        if cov.mean() > 0.2 and DIS:
+            img = local_align(img, out[sl], cov)
 
-    return clean_panorama
+        f32 = img.astype(np.float32)
+        lo = cv2.GaussianBlur(f32, (0, 0), sigma)
+        detail = f32 - lo
+
+        # views on the canvas: writing into them updates it
+        acc_s, ws_s, hi_s, best_s, c = acc[sl], wsum[sl], hi[sl], best[sl], conf[sl]
+
+        valid = wgt > 0.05
+        seen = ws_s > 0.05
+        bg = acc_s / np.maximum(ws_s, 1e-6)[..., None]
+        d = np.abs(lo - bg).max(axis=2)  # distance to the background
+
+        # silhouette: differing pixels, cleaned, plus a margin (the blur mixes the edges)
+        mism = (valid & seen & (d > thr)).astype(np.uint8)
+        mism = cv2.morphologyEx(mism, cv2.MORPH_OPEN, k_open)
+        protect = cv2.dilate(mism, k_dil) > 0
+        mism = mism > 0
+
+        new = valid & ~seen
+        match = valid & seen & ~protect  # clean, coherent pixels
+
+        # confidence: reinforce on match, decrease on mismatch
+        c[match] = np.minimum(c[match] + 1, c_max)
+        c[mism] -= 1
+        replace = mism & (c <= 0)  # confidence exhausted: update background
+        acc_s[replace] = 0
+        ws_s[replace] = 0
+        hi_s[replace] = 0
+        best_s[replace] = 0
+        c[replace] = c_init
+        c[new] = c_init
+
+        # only coherent, new or replaced pixels feed the background (both bands)
+        upd = new | match | replace
+        w_eff = wgt * upd
+        acc_s += w_eff[..., None] * lo
+        ws_s += w_eff
+        better = upd & (wgt > best_s)
+        np.copyto(hi_s, detail, where=better[..., None])
+        np.copyto(best_s, wgt, where=better)
+
+        out[sl] = np.clip(
+            acc_s / np.maximum(ws_s, 1e-6)[..., None] + hi_s, 0, 255
+        ).astype(np.uint8)
+
+        if idx in snap:
+            archive.append((img.copy(), ix, iy))
+
+        # update display range
+        x0, y0 = min(x0, ix), min(y0, iy)
+        x1, y1 = max(x1, ix + w_img), max(y1, iy + h_img)
+
+        display.update(frames[idx], out[y0:y1, x0:x1])
+
+    display.close()
+    pano = out[y0:y1, x0:x1]
+    save_output(crop_pano(pano, "both"), f"pano_{output_name}")
+    ghost = add_ghosts(pano, archive, x0, y0, wgt)
+    save_output(crop_pano(ghost, "both"), f"ghost_{output_name}")

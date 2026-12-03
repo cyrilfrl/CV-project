@@ -22,7 +22,7 @@ def window(pos, ox, oy, w_img, h_img, W, H):
     )
 
 
-def track(frames, warp, scale=4, min_resp=0.1, spacing=0.3):
+def track(frames, warp, scale=2, min_resp=0.1, spacing=0.1):
     """Yield (idx, warped frame, position, is_key) for every reliably measured frame.
     Position = full-resolution camera position relative to frame 0."""
     small = lambda im: cv2.resize(
