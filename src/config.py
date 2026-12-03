@@ -2,6 +2,7 @@ import time
 
 DEFAULT_VIDEO_NAME = "group_1_phase3_pan_dynamic_outdoor.mp4"
 DEFAULT_SEGMENTATION_METHOD = "DIFF"
+DEFAULT_PANO_METHOD = "SIRAN"
 DEFAULT_SIZE = (920, 540)
 DEFAULT_HEADLESS = False
 DEFAULT_OUTPUT_NAME = str(time.strftime("%Y-%m-%d_%H-%M-%S"))

@@ -3,14 +3,14 @@ import logging
 import cv2
 import numpy as np
 
-from ..config import (
+from ..config import (  # ty: ignore[unresolved-import]
     CYLINDER_FOCAL,
     DEFAULT_HEADLESS,
     DEFAULT_OUTPUT_NAME,
 )
-from ..IO.image import save_output
-from ..IO.video import Display
-from .tracking import window, track, TrackState
+from ..IO.image import save_output  # ty: ignore[unresolved-import]
+from ..IO.video import Display  # ty: ignore[unresolved-import]
+from .tracking import window, track, TrackState, cylinder_setup
 from .utils import resize_gray_f32, resize_gray_u8
 
 logger = logging.getLogger(__name__)
