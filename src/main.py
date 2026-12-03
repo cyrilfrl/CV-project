@@ -2,7 +2,7 @@ import argparse
 import logging
 
 from .IO.video import load_vid
-from .phases import phase1, phase2, phase3
+from .phases import phase1, phase2_3
 from .utils import resize_frames
 
 logging.basicConfig(level=logging.INFO)
@@ -47,6 +47,6 @@ def main():
     if args.phase == 1:
         phase1(frames, args.segmentation, args.headless, args.output)
     if args.phase == 2:
-        phase2(frames, args.output)
+        phase2_3(frames, False, args.output)
     if args.phase == 3:
-        phase3(frames, args.output)
+        phase2_3(frames, True, args.output)
