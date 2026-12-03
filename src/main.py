@@ -49,4 +49,4 @@ def main():
     if args.phase == 2:
         phase2_3(frames, False, args.output)
     if args.phase == 3:
-        phase2_3(frames, True, args.output)
+        phase2_3(frames, True, args.output, ghostify=True)

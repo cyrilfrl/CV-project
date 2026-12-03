@@ -28,27 +28,37 @@ class TrackState:
         self.offset = np.zeros(2, dtype=np.float64)
 
 
-def track(frames, warp, state=None, scale=2, min_resp=0.1, spacing=0.1):
-    if state is None:
-        state = TrackState()
+def track(frames, warp, state, scale=2, min_resp=0.1, spacing=0.1):
     w_img = frames[0].shape[1]
     img = warp(frames[0])
     key_gray = resize_gray_f32(img, scale)
-    hann = cv2.createHanningWindow(key_gray.shape[::-1], cv2.CV_32F)
     key_pos = np.zeros(2)
 
+    # the hann function is 1 at the center and 0 at the boundaries
+    # needed for the Fourier transform to remove edge effects
+    hann = cv2.createHanningWindow(key_gray.shape[::-1], cv2.CV_32F)
+
+    # yield keyword return and restart here, don't need to store anything
+    # perfect for incremental algorithm, frame by frame
     yield 0, img, key_pos + state.offset, True
 
     for idx, frame in enumerate(frames[1:], start=1):
         img = warp(frame)
         gray = resize_gray_f32(img, scale)
 
+        # compare to the last key frame not the direct previous one
+        # this avoid errors to sum up
+        # returns sub pixel information, i.e., floating translation
         (sx, sy), resp = cv2.phaseCorrelate(key_gray, gray, hann)
         if resp < min_resp:
-            continue
+            continue  # unreliable: retry next frame against the same key
 
         pos_tracker = key_pos - np.array([sx, sy]) * scale
-        pos_canvas = pos_tracker + state.offset  # canvas offset correction
+        # apply feedback from canvas phaseCorrelate
+        pos_canvas = pos_tracker + state.offset
+
+        # update key frames when becomes too far from current pos
+        # with spacing = 0.1, key updates when less than 90% overlapping
         is_key = np.linalg.norm(pos_tracker - key_pos) >= spacing * w_img
 
         yield idx, img, pos_canvas, is_key
