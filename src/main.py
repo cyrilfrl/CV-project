@@ -2,8 +2,8 @@ import argparse
 import logging
 
 from .IO.video import load_vid
-from .phases import phase1, phase2_3
-from .utils import resize_frames
+from .phases import phase1
+from .fourier_method import phase2_3
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ def main():
         args.video, max_frames=args.max_frames or None, step=args.step_frames
     )
     logger.info(f"Number of frames loaded: {len(frames)}")
-    frames = resize_frames(frames, size=args.size)
+    # frames = resize_frames(frames, size=args.size)
     logger.info(f"Frames resized to: {args.size}")
 
     # execute the selected phase

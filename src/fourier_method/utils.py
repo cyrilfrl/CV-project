@@ -1,34 +1,5 @@
-from pathlib import Path
-
 import cv2
 import numpy as np
-
-
-def _get_parent_dir() -> Path:
-    curr_path = Path(__file__).resolve()
-    for directory in curr_path.parents:
-        if (directory / "pyproject.toml").is_file():
-            return directory
-    raise FileNotFoundError(
-        "Could not find the parent directory containing pyproject.toml"
-    )
-
-
-def resize_frames(frames, size=(960, 540)):
-    return [cv2.resize(frame, size) for frame in frames]
-
-
-def phase_correlation_map(a, b, window=True, eps=1e-9):
-    """Normalised cross-power spectrum -> inverse FFT. a, b: float32 grayscale, same shape."""
-    if window:
-        hann = cv2.createHanningWindow(a.shape[::-1], cv2.CV_32F)
-        a, b = a * hann, b * hann
-    Fa, Fb = np.fft.fft2(a), np.fft.fft2(b)
-    R = Fb * np.conj(Fa)
-    R /= np.maximum(np.abs(R), eps)  # keep the phase only
-    corr = np.real(np.fft.ifft2(R))
-    return np.fft.fftshift(corr)  # zero shift at the centre of the map
-
 
 resize_gray_u8 = lambda im, scale: cv2.resize(
     cv2.cvtColor(im, cv2.COLOR_BGR2GRAY),
@@ -45,6 +16,18 @@ resize_gray_f32 = lambda im, scale: cv2.resize(
     fy=1 / scale,
     interpolation=cv2.INTER_AREA,
 ).astype(np.float32)
+
+
+def phase_correlation_map(a, b, window=True, eps=1e-9):
+    """Normalised cross-power spectrum -> inverse FFT. a, b: float32 grayscale, same shape."""
+    if window:
+        hann = cv2.createHanningWindow(a.shape[::-1], cv2.CV_32F)
+        a, b = a * hann, b * hann
+    Fa, Fb = np.fft.fft2(a), np.fft.fft2(b)
+    R = Fb * np.conj(Fa)
+    R /= np.maximum(np.abs(R), eps)  # keep the phase only
+    corr = np.real(np.fft.ifft2(R))
+    return np.fft.fftshift(corr)  # zero shift at the centre of the map
 
 
 def phase_correlation_plot(frames, warp):

@@ -3,53 +3,17 @@ import logging
 import cv2
 import numpy as np
 
-from .config import (
+from ..config import (
     CYLINDER_FOCAL,
     DEFAULT_HEADLESS,
     DEFAULT_OUTPUT_NAME,
 )
-from .IO.image import save_output
-from .IO.video import Display
-from .segmentation.segmentation import SEGMENTERS
-from .stitching.stitching import (
-    _kernel,
-    crop_pano,
-    cylindrical_maps_lookup_tables,
-    cylinder_setup,
-    get_diapo_dims,
-    get_tracking_dims,
-)
-from .tracking.tracking import window, track, TrackState
+from ..IO.image import save_output
+from ..IO.video import Display
+from .tracking import window, track, TrackState
 from .utils import resize_gray_f32, resize_gray_u8
 
 logger = logging.getLogger(__name__)
-
-
-def phase1(
-    frames,
-    segmentation: str,
-    headless: bool = DEFAULT_HEADLESS,
-    output_name: str = DEFAULT_OUTPUT_NAME,
-):
-    segmenter = SEGMENTERS[segmentation](frames[0])
-    if headless:
-        segmenter.pipeline(frames[1:])
-    else:
-        display = Display()
-        for idx, frame in enumerate(frames):
-            logger.info(f"Frame {idx + 1}/{len(frames)}")
-            segmenter.segment(frame)
-            segmenter.update(frame)
-            display.update(frame, segmenter._background())
-
-    background = segmenter._background()
-    ghost_image = segmenter.ghosts()
-
-    if display is not None:
-        display.close()
-
-    save_output(background, f"background_{output_name}")
-    save_output(ghost_image, f"ghost_{output_name}")
 
 
 def add_ghosts(bg, archive, x0, y0, wgt, thr=30, min_opacity=0.25, sigma=3):
