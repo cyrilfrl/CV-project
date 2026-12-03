@@ -8,29 +8,29 @@ from .utils import _get_parent_dir
 
 COMMANDS = [
     # Phase 1: clean background + ghost image
-    "--phase 1 --step-frames 5 --size 960 540 --video group_1_phase1_static_indoor.mp4",
-    "--phase 1 --step-frames 5 --size 960 540 --video group_1_phase1_static_outdoor.mp4",
-    "--phase 1 --step-frames 5 --size 960 540 --video group_2_phase1_static_indoor.mp4",
-    "--phase 1 --step-frames 5 --size 960 540 --video group_2_phase1_static_outdoor.mp4",
+    "--phase 1 --step-frames 1 --size 1920 1080 --video group_1_phase1_static_indoor.mp4",
+    "--phase 1 --step-frames 1 --size 1920 1080 --video group_1_phase1_static_outdoor.mp4",
+    "--phase 1 --step-frames 1 --size 1920 1080 --video group_2_phase1_static_indoor.mp4",
+    "--phase 1 --step-frames 1 --size 1920 1080 --video group_2_phase1_static_outdoor.mp4",
     # Phase 2: panorama
-    "--phase 2 --step-frames 5 --size 960 540 --video group_1_phase2_pan_indoor.mp4",
-    "--phase 2 --step-frames 5 --size 960 540 --video group_1_phase2_pan_outdoor.mp4",
-    "--phase 2 --step-frames 5 --size 960 540 --video group_2_phase2_pan_indoor.mp4",
-    "--phase 2 --step-frames 5 --size 960 540 --video group_2_phase2_pan_outdoor.mp4",
+    "--phase 2 --step-frames 1 --size 1920 1080 --video group_1_phase2_pan_indoor.mp4",
+    "--phase 2 --step-frames 1 --size 1920 1080 --video group_1_phase2_pan_outdoor.mp4",
+    "--phase 2 --step-frames 1 --size 1920 1080 --video group_2_phase2_pan_indoor.mp4",
+    "--phase 2 --step-frames 1 --size 1920 1080 --video group_2_phase2_pan_outdoor.mp4",
     # Phase 3: clean panorama, then ghost panorama
-    "--phase 3 --step-frames 5 --size 960 540 --video group_1_phase3_pan_dynamic_indoor.mp4",
-    "--phase 3 --step-frames 5 --size 960 540 --video group_1_phase3_pan_dynamic_indoor.mp4 --ghostify",
-    "--phase 3 --step-frames 5 --size 960 540 --video group_1_phase3_pan_dynamic_outdoor.mp4",
-    "--phase 3 --step-frames 5 --size 960 540 --video group_1_phase3_pan_dynamic_outdoor.mp4 --ghostify",
-    "--phase 3 --step-frames 5 --size 960 540 --video group_2_phase3_pan_dynamic_indoor.mp4",
-    "--phase 3 --step-frames 5 --size 960 540 --video group_2_phase3_pan_dynamic_indoor.mp4 --ghostify",
-    "--phase 3 --step-frames 5 --size 960 540 --video group_2_phase3_pan_dynamic_outdoor.mp4",
-    "--phase 3 --step-frames 5 --size 960 540 --video group_2_phase3_pan_dynamic_outdoor.mp4 --ghostify",
+    "--phase 3 --step-frames 1 --size 1920 1080 --video group_1_phase3_pan_dynamic_indoor.mp4",
+    "--phase 3 --step-frames 1 --size 1920 1080 --video group_1_phase3_pan_dynamic_indoor.mp4 --ghostify",
+    "--phase 3 --step-frames 1 --size 1920 1080 --video group_1_phase3_pan_dynamic_outdoor.mp4",
+    "--phase 3 --step-frames 1 --size 1920 1080 --video group_1_phase3_pan_dynamic_outdoor.mp4 --ghostify",
+    "--phase 3 --step-frames 1 --size 1920 1080 --video group_2_phase3_pan_dynamic_indoor.mp4",
+    "--phase 3 --step-frames 1 --size 1920 1080 --video group_2_phase3_pan_dynamic_indoor.mp4 --ghostify",
+    "--phase 3 --step-frames 1 --size 1920 1080 --video group_2_phase3_pan_dynamic_outdoor.mp4",
+    "--phase 3 --step-frames 1 --size 1920 1080 --video group_2_phase3_pan_dynamic_outdoor.mp4 --ghostify",
 ]
 
 
 def parse(args):
-    """'--phase 1 --size 960 540 --ghostify' -> {'phase': ['1'], 'size': ['960', '540'], 'ghostify': []}"""
+    """'--phase 1 --size 1920 1080 --ghostify' -> {'phase': ['1'], 'size': ['960', '540'], 'ghostify': []}"""
     opts, key = {}, None
     for token in args.split():
         if token.startswith("--"):

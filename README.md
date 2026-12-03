@@ -152,3 +152,10 @@ uv run main --phase 3 --step-frames 5 --size 960 540 --video group_2_phase3_pan_
 uv run main --phase 3 --step-frames 5 --size 960 540 --video group_2_phase3_pan_dynamic_indoor.mp4  --ghostify
 uv run main --phase 3 --step-frames 5 --size 960 540 --video group_2_phase3_pan_dynamic_outdoor.mp4
 uv run main --phase 3 --step-frames 5 --size 960 540 --video group_2_phase3_pan_dynamic_outdoor.mp4 --ghostify
+
+
+
+
+# Phase 3:
+## Drift correction
+`register()` (stitching.py) match the features of the current frame with built panorama to avoid replacing somewhere completely off with drift

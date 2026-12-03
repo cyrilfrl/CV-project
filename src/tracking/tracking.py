@@ -10,7 +10,9 @@ class SiftTracker:
         mask=None,
         approximate=False,
     ):
-        self.sift = cv2.SIFT_create(nfeatures=nfeatures)
+        self.sift = cv2.SIFT_create(
+            nfeatures=nfeatures, contrastThreshold=0.01
+        )  # low contrast threshold: keypoints on low texture walls too (default 0.04)
         self.mask = mask
         self.track_w, self.track_h = tracking_dims
         self.lowe_ratio = (
@@ -59,10 +61,14 @@ class SiftTracker:
 
         """
         # keypoints, descriptors for the two frames
-        kp_a, _ = features_a
-        kp_b, _ = features_b
+        kp_a, des_a = features_a
+        kp_b, des_b = features_b
+        if des_a is None or des_b is None:  # no keypoint (e.g. black image)
+            return None, 0
 
         matches = self.match_features(features_a, features_b)
+        if len(matches) < 3:
+            return None, 0
         a = []  # positions in frame a
         b = []  # positions of the same points in frame b
         for m in matches:

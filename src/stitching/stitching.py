@@ -62,9 +62,22 @@ def crop_pano(img, direction="both"):
     return img
 
 
+def register(tracker, frame, canvas, H_to_pano, features_prev, min_inliers=12):
+    """Shift of the frame (x_prev = x_frame + shift), matched against what the canvas shows
+    where the previous frame was placed (H_to_pano): an area seen again lands where it was
+    first placed (no drift). Fallback on the previous frame if the canvas matches too few."""
+    h_img, w_img = frame.shape[:2]
+    view = cv2.warpPerspective(
+        canvas, H_to_pano, (w_img, h_img), flags=cv2.WARP_INVERSE_MAP
+    )  # view(x) = canvas(H_to_pano x), the canvas seen like the previous frame
+    features = tracker.track_features(frame)
+    shift, inliers = tracker.match_shift(features, tracker.track_features(view))
+    if inliers < min_inliers:
+        shift, inliers = tracker.match_shift(features, features_prev)
+    return shift, inliers, features
+
+
 def stitch(frames, tracking_scale=1):
-    """Panorama of the frames, placed like in phase 3 (cylinder + SIFT shifts), without segmentation.
-    Each new frame is pasted over the previous ones."""
     # map images onto a cylinder: turning the phone becomes a shift
     h_img, w_img, _ = frames[0].shape
     f = CYLINDER_FOCAL * w_img
@@ -102,8 +115,8 @@ def stitch(frames, tracking_scale=1):
     )
     S_track_inv = np.linalg.inv(S_track)
     track_mask = cv2.resize(
-        frame_mask, (track_w, track_h), interpolation=cv2.INTER_NEAREST
-    )
+        inner_frame_mask, (track_w, track_h), interpolation=cv2.INTER_NEAREST
+    )  # no keypoint on the black border: same place in every frame, biases to no shift
     tracker = SiftTracker(
         tracking_dims=(track_w, track_h),
         nfeatures=4000,
@@ -112,18 +125,23 @@ def stitch(frames, tracking_scale=1):
     )
     features_prev = tracker.track_features(
         frames[0]
-    )  # to be matched with the next frame, starting condition
+    )  # fallback match of the next frame, starting condition
 
     H_prev = np.eye(3)  # homography of the previous frame, reference frame no offset
+
+    # central half of the frame: its least distorted part
+    central_mask = inner_frame_mask.copy()
+    central_mask[:, : w_img // 4] = 0
+    central_mask[:, 3 * w_img // 4 :] = 0
+    seen = np.zeros((pano_h, pano_w), dtype=bool)  # canvas pixels already painted
 
     for idx, frame in enumerate(frames):
         logger.info(f"Stitching frame {idx + 1}/{len(frames)}")
 
         # tracking (chain the homographies)
         if idx > 0:
-            features_cur = tracker.track_features(frame)
-            shift, inliers = tracker.match_shift(
-                features_cur, features_prev
+            shift, inliers, features_cur = register(
+                tracker, frame, panorama, T_offset @ H_prev, features_prev
             )  # x_prev = x_cur + shift
             # unreliable features found, skip this frame, the next one is matched to the last good one
             if shift is None or inliers < 12:
@@ -147,9 +165,17 @@ def stitch(frames, tracking_scale=1):
             )
             > 0
         )
+        central_zone = (
+            cv2.warpPerspective(
+                central_mask, H_to_pano, (pano_w, pano_h), flags=cv2.INTER_NEAREST
+            )
+            > 0
+        )
 
-        # paste the valid pixels of the frame over the panorama
-        panorama[valid_zone] = warped_frame[valid_zone]
+        # paste the center of the frame over the panorama, its borders only where still empty
+        paste = central_zone | (valid_zone & ~seen)
+        panorama[paste] = warped_frame[paste]
+        seen |= valid_zone
 
     # crop unused black borders
     return crop_pano(panorama, direction="both")

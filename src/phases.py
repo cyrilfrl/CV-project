@@ -1,5 +1,6 @@
 import datetime
 import logging
+
 import cv2
 import numpy as np
 
@@ -17,6 +18,7 @@ from .stitching.stitching import (
     cylindrical_maps_lookup_tables,
     get_diapo_dims,
     get_tracking_dims,
+    register,
     stitch,
 )
 from .tracking.tracking import SiftTracker
@@ -129,8 +131,8 @@ def phase3(
     )
     S_track_inv = np.linalg.inv(S_track)
     track_mask = cv2.resize(
-        frame_mask, (track_w, track_h), interpolation=cv2.INTER_NEAREST
-    )
+        inner_frame_mask, (track_w, track_h), interpolation=cv2.INTER_NEAREST
+    )  # no keypoint on the black border: same place in every frame, biases to no shift
     tracker = SiftTracker(
         tracking_dims=(track_w, track_h),
         nfeatures=4000,
@@ -139,7 +141,7 @@ def phase3(
     )
     features_prev = tracker.track_features(
         frames[0]
-    )  # to be matched with the next frame, starting condition
+    )  # fallback match of the next frame, starting condition
 
     # homography online estimations
     H_prev = np.eye(3)  # homography of the previous frame, reference frame no offset
@@ -150,8 +152,8 @@ def phase3(
         0  # frame 0 restricted to its valid (eroded) area: rim and outside = no data
     )
     segmenter = SEGMENTERS[segmentation](
-        first_background, ghost_past=40, alpha=0.1
-    )  # 40 full-canvas frames in memory, >= step_size
+        first_background, ghost_past=40, alpha=0.3
+    )  # 40 full-canvas frames in memory, >= step_size; alpha 0.3: average fewer frames, less blur
 
     # open the display
     display = None if headless else Display()
@@ -161,9 +163,9 @@ def phase3(
 
         # tracking (chain the homographies)
         if idx > 0:
-            features_cur = tracker.track_features(frame)
-            shift, inliers = tracker.match_shift(
-                features_cur, features_prev
+            # match the clean background (no people) where the previous frame was placed
+            shift, inliers, features_cur = register(
+                tracker, frame, clean_panorama, T_offset @ H_prev, features_prev
             )  # x_prev = x_cur + shift
             # unreliable features found, skip and this frame and next matched to the last good one
             if shift is None or inliers < 12:
