@@ -6,6 +6,7 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 from ..config import CYLINDER_FOCAL, SEGMENTATION_SCALE
+from ..tracking.tracking import SiftTracker
 
 
 def _kernel(size):
